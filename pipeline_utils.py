@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Small reliability helpers shared by the daily Binance pipeline."""
+
+from __future__ import annotations
+
+import csv
+import fcntl
+import hashlib
+import io
+import json
+import os
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+
+DATA_SCHEMA_VERSION = 2
+STRATEGY_VERSION = "2.0.0"
+VERSIONED_SOURCE_FILES = (
+    "build_binance_universe.py",
+    "rank_binance_strength.py",
+    "derivatives_enrichment.py",
+    "finalize_quality_picks.py",
+    "research_store.py",
+    "run_daily_pipeline.py",
+    "telegram_delivery.py",
+    "pipeline_utils.py",
+)
+
+
+class PipelineBusyError(RuntimeError):
+    """Raised when another daily pipeline process already owns the run lock."""
+
+
+def parse_utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def canonical_sha256(payload: Any) -> str:
+    """Return a stable digest for JSON-compatible configuration data."""
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def project_code_version(project_dir: Path | None = None) -> str:
+    """Fingerprint the pipeline source even when the project is not committed."""
+    root = project_dir or Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in VERSIONED_SOURCE_FILES:
+        path = root / name
+        if not path.exists():
+            continue
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+def version_metadata(strategy_config: Any | None = None) -> dict[str, Any]:
+    """Build the version block embedded in every durable JSON artifact."""
+    return {
+        "data_schema_version": DATA_SCHEMA_VERSION,
+        "strategy_version": STRATEGY_VERSION,
+        "code_version": project_code_version(),
+        "strategy_config_hash": canonical_sha256(strategy_config or {}),
+    }
+
+
+def atomic_write_bytes(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def atomic_write_text(path: Path, payload: str, *, encoding: str = "utf-8") -> None:
+    atomic_write_bytes(path, payload.encode(encoding))
+
+
+def atomic_write_json(path: Path, payload: Any) -> None:
+    atomic_write_text(
+        path,
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+    )
+
+
+def atomic_write_csv(
+    path: Path,
+    fieldnames: Sequence[str],
+    rows: Sequence[dict[str, Any]],
+) -> None:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    atomic_write_text(path, buffer.getvalue(), encoding="utf-8-sig")
+
+
+@contextmanager
+def exclusive_lock(path: Path) -> Iterator[None]:
+    """Acquire a non-blocking advisory lock for one complete pipeline run."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise PipelineBusyError(f"another pipeline run holds {path}") from exc
+        handle.seek(0)
+        handle.truncate()
+        handle.write(
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "acquired_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                }
+            )
+        )
+        handle.flush()
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

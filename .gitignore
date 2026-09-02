@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.*
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+.telegram_config.json
+data/
+strength_analysis.json
