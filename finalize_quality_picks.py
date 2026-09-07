@@ -17,13 +17,21 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pipeline_utils import parse_utc
+from execution_model import model_long_entry, model_long_exit
+from margin_risk import margin_safety
+from pending_execution import PENDING_STATE_FILE, arm_candidates
+from pre_breakout import build_watchlist, write_outputs as write_pre_breakout_outputs
+from pipeline_utils import parse_utc, version_metadata
 from rank_binance_strength import finite_number, write_outputs
 
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 QUALITY_PICK_LIMIT = 5
 DEFAULT_RISK_BUDGET_USDT = 100.0
+DEFAULT_PORTFOLIO_NOTIONAL_CAP_USDT = 10_000.0
+DEFAULT_BTC_BETA_NOTIONAL_CAP_USDT = 10_000.0
+DEFAULT_SINGLE_SYMBOL_WEIGHT_CAP = 0.30
+DEFAULT_CORRELATION_CLUSTER_WEIGHT_CAP = 0.50
 
 REASON_LABELS = {
     "ADL_HIGH": "ADL 高風險",
@@ -36,6 +44,17 @@ REASON_LABELS = {
     "OI_AND_PRICE_ACCELERATION": "OI 與價格同步加速",
     "TARGET_SLIPPAGE_GT_10BPS": "目標名目滑價超過 10 bps",
     "PARTIAL_ENRICHMENT": "第二階段合約資料不完整",
+    "OI_A_HEALTHY_LONG_BUILDUP": "OI/價格健康增倉",
+    "OI_B_SHORT_SQUEEZE": "OI/價格顯示軋空",
+    "OI_C_SHORT_BUILDUP_BLOCK": "OI/價格顯示空頭增倉",
+    "OI_D_HEALTHY_PULLBACK": "OI下降且為健康回踩",
+    "OI_D_UNCONFIRMED_PULLBACK_BLOCK": "OI下降但非健康回踩",
+    "OI_PRICE_NEUTRAL": "OI/價格方向中性",
+    "OI_PRICE_DATA_UNAVAILABLE": "OI/價格資料不足",
+    "PORTFOLIO_SINGLE_SYMBOL_CAP": "觸及單幣上限",
+    "PORTFOLIO_GROSS_CAP": "觸及組合總名目上限",
+    "PORTFOLIO_CORRELATION_CAP": "觸及高相關群組上限",
+    "PORTFOLIO_BTC_BETA_CAP": "觸及組合 BTC beta 上限",
 }
 
 
@@ -73,9 +92,12 @@ def schedule_observation(
             "late_warning": False,
         }
     try:
-        expected_clock = datetime.strptime(expected_local_time, "%H:%M").time()
+        expected_clock = datetime.strptime(
+            expected_local_time,
+            "%H:%M:%S" if expected_local_time.count(":") == 2 else "%H:%M",
+        ).time()
     except ValueError as exc:
-        raise ValueError("expected local time must use HH:MM") from exc
+        raise ValueError("expected local time must use HH:MM or HH:MM:SS") from exc
     expected = datetime.combine(started.date(), expected_clock, tzinfo=TAIPEI)
     lateness = max(0.0, (started - expected).total_seconds() / 60.0)
     return {
@@ -124,12 +146,67 @@ def execution_state(
     return "caution", min(0.5, multiplier), reasons
 
 
+def validate_final_entry(row: dict[str, Any], derivative: dict[str, Any]) -> None:
+    """Fail closed; size from fill and rounded stop, including conservative costs.
+
+    A 15m confirmation must be supplied by a verified closed-bar producer.
+    Missing confirmation is deliberately not inferred from the 4h setup.
+    """
+    fill = finite_number(row.get("simulated_entry_price")) or 0.0
+    stop = finite_number(row.get("initial_stop")) or 0.0
+    low = finite_number(row.get("entry_zone_low")) or 0.0
+    high = finite_number(row.get("entry_zone_high")) or 0.0
+    slip = finite_number(row.get("entry_slippage_bps"))
+    state = "invalidated"
+    try:
+        quote_time = parse_utc(str(row.get("execution_quote_time_utc")))
+        depth_time = parse_utc(str(derivative.get("depth_observed_utc")))
+        from datetime import timezone
+        age = (datetime.now(timezone.utc) - depth_time).total_seconds()
+        fresh = 0 <= age <= 60 and abs((depth_time - quote_time).total_seconds()) <= 5
+    except (ValueError, TypeError, AttributeError):
+        fresh = False
+    if fill > stop > 0 and low > 0 and high >= low:
+        if fill > high:
+            state = "waiting_pullback"
+        elif fill < low:
+            state = "waiting_entry_zone"
+        elif fill >= low:
+            state = "waiting_15m_confirmation"
+            if fresh and slip is not None and 0 <= slip <= 20:
+                if derivative.get("entry_15m_confirmed") is True:
+                    state = "ready"
+    if row.get("liquidation_safe") is False:
+        state = "rejected_margin"
+    row["entry_status"] = state
+    row["execution_ready"] = state == "ready"
+    row["quote_depth_valid"] = fresh
+    if fill <= stop or stop <= 0:
+        row.update(recommended_quantity=0.0, recommended_notional_usdt=0.0)
+        return
+    # 10bps round-trip fees plus at least 15bps adverse stop execution.
+    exit_bps = max(15.0, finite_number(row.get("exit_slippage_bps")) or 0.0)
+    loss_per_unit = fill - stop + fill * (10.0 + exit_bps) / 10000.0
+    budget = finite_number(row.get("risk_budget_usdt")) or 0.0
+    cap = finite_number(row.get("recommended_notional_usdt")) or 0.0
+    quantity = min(cap / fill, budget / loss_per_unit)
+    quantity = float(format_increment(quantity, row.get("futures_step_size")))
+    row.update(recommended_quantity=quantity,
+               recommended_notional_usdt=quantity * fill,
+               estimated_loss_at_stop_usdt=quantity * loss_per_unit,
+               stop_distance_pct=(fill - stop) / fill * 100.0)
+
+
 def build_execution_plan(
     row: dict[str, Any],
     *,
     crowding_multiplier: float,
     risk_budget_usdt: float,
     target_notional_usdt: float,
+    stop_distance_multiplier: float = 1.0,
+    assumed_leverage: float = 1.0,
+    maintenance_margin_rate: float = 0.005,
+    minimum_liquidation_buffer_pct: float = 0.5,
 ) -> dict[str, Any]:
     close = finite_number(row.get("close"))
     ema20 = finite_number(row.get("ema20"))
@@ -165,12 +242,25 @@ def build_execution_plan(
 
     initial_stop = max(0.0, min(stop_anchor - atr14, entry_low - 0.50 * atr14))
     entry_mid = (entry_low + entry_high) / 2.0
+    if not 0 < stop_distance_multiplier <= 1.0:
+        raise ValueError("stop distance multiplier must be in (0, 1]")
+    # Quadrant B (short squeeze) tightens the protective distance while keeping
+    # the entry zone unchanged.  The risk-sized notional is recalculated below.
+    initial_stop = entry_mid - (entry_mid - initial_stop) * stop_distance_multiplier
     stop_distance_pct = (entry_mid - initial_stop) / entry_mid * 100.0
     if not math.isfinite(stop_distance_pct) or stop_distance_pct <= 0:
         raise ValueError(f"{row.get('symbol')} produced an invalid stop distance")
+    margin = margin_safety(
+        entry_mid,
+        initial_stop,
+        leverage=assumed_leverage,
+        maintenance_margin_rate=maintenance_margin_rate,
+        minimum_buffer_pct=minimum_liquidation_buffer_pct,
+    )
 
     final_multiplier = max(0.0, min(1.0, regime_multiplier * crowding_multiplier))
-    risk_based_notional = risk_budget_usdt / (stop_distance_pct / 100.0)
+    effective_budget = risk_budget_usdt * final_multiplier
+    risk_based_notional = effective_budget / (stop_distance_pct / 100.0)
     risk_cap = target_notional_usdt * final_multiplier
     recommended_notional = min(risk_based_notional, risk_cap)
     recommended_quantity = recommended_notional / entry_mid if entry_mid > 0 else 0.0
@@ -184,10 +274,123 @@ def build_execution_plan(
         "initial_stop": format_increment(initial_stop, tick),
         "trend_invalidation": format_increment(ema50, tick),
         "stop_distance_pct": round(stop_distance_pct, 4),
-        "risk_budget_usdt": round(risk_budget_usdt, 2),
+        "reference_risk_budget_usdt": risk_budget_usdt,
+        "effective_risk_budget_usdt": effective_budget,
+        "risk_budget_usdt": effective_budget,
+        "pre_portfolio_notional_usdt": round(recommended_notional, 2),
         "recommended_notional_usdt": round(recommended_notional, 2),
         "recommended_quantity": format_increment(recommended_quantity, step),
+        "portfolio_adjustment_multiplier": None,
+        "estimated_loss_at_stop_usdt": None,
+        "portfolio_constraint_reasons": "",
+        "stop_distance_multiplier": stop_distance_multiplier,
+        **margin,
     }
+
+
+def allocate_portfolio(
+    candidates: list[dict[str, Any]],
+    *,
+    limit: int,
+    portfolio_notional_cap_usdt: float,
+    btc_beta_notional_cap_usdt: float,
+    single_symbol_weight_cap: float,
+    correlation_cluster_weight_cap: float,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Allocate picks sequentially while enforcing portfolio-level risk caps."""
+    if portfolio_notional_cap_usdt <= 0 or btc_beta_notional_cap_usdt <= 0:
+        raise ValueError("portfolio notional and BTC beta caps must be positive")
+    if not 0 < single_symbol_weight_cap <= 1:
+        raise ValueError("single-symbol weight cap must be in (0, 1]")
+    if not 0 < correlation_cluster_weight_cap <= 1:
+        raise ValueError("correlation-cluster weight cap must be in (0, 1]")
+
+    single_cap = portfolio_notional_cap_usdt * single_symbol_weight_cap
+    cluster_cap = portfolio_notional_cap_usdt * correlation_cluster_weight_cap
+    gross_notional = 0.0
+    beta_notional = 0.0
+    cluster_notionals: dict[str, float] = {}
+    skipped_for_capacity: list[str] = []
+    picks: list[dict[str, Any]] = []
+
+    for row in candidates:
+        raw_notional = finite_number(row.get("pre_portfolio_notional_usdt"))
+        if raw_notional is None or raw_notional <= 0:
+            continue
+        cluster = str(row.get("correlation_cluster") or row.get("symbol") or "unknown")
+        beta = finite_number(row.get("beta_to_btc"))
+        absolute_beta = abs(beta) if beta is not None else 1.0
+        gross_remaining = max(0.0, portfolio_notional_cap_usdt - gross_notional)
+        cluster_remaining = max(
+            0.0, cluster_cap - cluster_notionals.get(cluster, 0.0)
+        )
+        beta_remaining = max(0.0, btc_beta_notional_cap_usdt - beta_notional)
+        beta_allowed = (
+            beta_remaining / absolute_beta if absolute_beta > 1e-12 else math.inf
+        )
+        caps = {
+            "PORTFOLIO_SINGLE_SYMBOL_CAP": single_cap,
+            "PORTFOLIO_GROSS_CAP": gross_remaining,
+            "PORTFOLIO_CORRELATION_CAP": cluster_remaining,
+            "PORTFOLIO_BTC_BETA_CAP": beta_allowed,
+        }
+        allocated = min(raw_notional, *caps.values())
+        allocated = math.floor(max(0.0, allocated) * 100.0 + 1e-9) / 100.0
+        reasons = [
+            code for code, cap in caps.items() if cap + 0.005 < raw_notional
+        ]
+        if allocated <= 0:
+            row["recommended_notional_usdt"] = 0.0
+            row["recommended_quantity"] = 0.0
+            row["portfolio_adjustment_multiplier"] = 0.0
+            row["estimated_loss_at_stop_usdt"] = 0.0
+            row["portfolio_constraint_reasons"] = "；".join(reasons)
+            skipped_for_capacity.append(str(row.get("symbol")))
+            continue
+
+        entry_low = finite_number(row.get("entry_zone_low"))
+        entry_high = finite_number(row.get("entry_zone_high"))
+        if entry_low is None or entry_high is None or min(entry_low, entry_high) <= 0:
+            raise ValueError(f"{row.get('symbol')} lacks a valid entry zone")
+        entry_mid = (entry_low + entry_high) / 2.0
+        quantity = allocated / entry_mid
+        stop_distance_pct = finite_number(row.get("stop_distance_pct")) or 0.0
+        row["recommended_notional_usdt"] = round(allocated, 2)
+        row["recommended_quantity"] = format_increment(
+            quantity, row.get("futures_step_size")
+        )
+        row["portfolio_adjustment_multiplier"] = round(
+            allocated / raw_notional, 4
+        )
+        row["estimated_loss_at_stop_usdt"] = round(
+            allocated * stop_distance_pct / 100.0, 2
+        )
+        row["portfolio_constraint_reasons"] = "；".join(reasons)
+
+        gross_notional += allocated
+        beta_notional += allocated * absolute_beta
+        cluster_notionals[cluster] = cluster_notionals.get(cluster, 0.0) + allocated
+        picks.append(row)
+        if len(picks) >= limit:
+            break
+
+    summary = {
+        "portfolio_notional_cap_usdt": round(portfolio_notional_cap_usdt, 2),
+        "allocated_gross_notional_usdt": round(gross_notional, 2),
+        "btc_beta_notional_cap_usdt": round(btc_beta_notional_cap_usdt, 2),
+        "allocated_abs_btc_beta_notional_usdt": round(beta_notional, 2),
+        "single_symbol_weight_cap": single_symbol_weight_cap,
+        "correlation_cluster_weight_cap": correlation_cluster_weight_cap,
+        "correlation_cluster_notionals_usdt": {
+            cluster: round(notional, 2)
+            for cluster, notional in sorted(cluster_notionals.items())
+        },
+        "skipped_for_capacity": skipped_for_capacity,
+        "selected_count": len(picks),
+        "allocation_order": "derivative state, setup quality, then strength rank",
+        "beta_measure": "sum(abs(beta_to_btc) * allocated_notional)",
+    }
+    return picks, summary
 
 
 def recommendation_reason(row: dict[str, Any]) -> str:
@@ -227,8 +430,15 @@ def finalize_quality_picks(
     risk_budget_usdt: float,
     target_notional_usdt: float,
     pipeline_started_utc: str,
+    portfolio_notional_cap_usdt: float = DEFAULT_PORTFOLIO_NOTIONAL_CAP_USDT,
+    btc_beta_notional_cap_usdt: float = DEFAULT_BTC_BETA_NOTIONAL_CAP_USDT,
+    single_symbol_weight_cap: float = DEFAULT_SINGLE_SYMBOL_WEIGHT_CAP,
+    correlation_cluster_weight_cap: float = DEFAULT_CORRELATION_CLUSTER_WEIGHT_CAP,
     expected_local_time: str | None = None,
     lateness_warning_minutes: float = 5.0,
+    assumed_leverage: float = 1.0,
+    maintenance_margin_rate: float = 0.005,
+    minimum_liquidation_buffer_pct: float = 0.5,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     metadata = ranking_payload["metadata"]
     rows = ranking_payload.get("ranking", [])
@@ -246,13 +456,29 @@ def finalize_quality_picks(
         row["quality_long_pick"] = False
         row["quality_long_rank"] = None
         row["recommendation_reason"] = ""
+        row["portfolio_adjustment_multiplier"] = None
+        row["estimated_loss_at_stop_usdt"] = None
+        row["portfolio_constraint_reasons"] = ""
+        derivative = derivatives.get(str(row["symbol"]))
+        if derivative:
+            for field in (
+                "oi_quadrant_4h", "oi_quadrant_24h", "oi_multiplier",
+                "oi_stop_distance_multiplier", "oi_trade_allowed",
+                "price_change_4h_pct", "price_change_24h_pct",
+                "oi_change_4h_pct", "oi_change_24h_pct",
+                "open_quote_time_utc", "open_spot_bid", "open_spot_ask",
+                "open_futures_bid", "open_futures_ask",
+                "simulated_entry_price", "entry_slippage_bps",
+                "exit_slippage_bps", "entry_slippage_source",
+                "execution_model_version",
+            ):
+                row[field] = derivative.get(field)
         if not base_quality_eligible(row):
             row["execution_state"] = "not_eligible"
             row["execution_reasons"] = str(row.get("contract_risk_reasons") or "")
             row["execution_ready"] = False
             continue
 
-        derivative = derivatives.get(str(row["symbol"]))
         state, crowding_multiplier, reasons = execution_state(derivative)
         row["execution_state"] = state
         row["execution_reasons"] = translated_reasons(reasons)
@@ -266,6 +492,13 @@ def finalize_quality_picks(
                 crowding_multiplier=crowding_multiplier,
                 risk_budget_usdt=risk_budget_usdt,
                 target_notional_usdt=target_notional_usdt,
+                stop_distance_multiplier=(
+                    finite_number((derivative or {}).get("oi_stop_distance_multiplier"))
+                    or 1.0
+                ),
+                assumed_leverage=assumed_leverage,
+                maintenance_margin_rate=maintenance_margin_rate,
+                minimum_liquidation_buffer_pct=minimum_liquidation_buffer_pct,
             )
         )
         candidates.append(row)
@@ -283,12 +516,76 @@ def finalize_quality_picks(
             int(row.get("strength_rank") or 999999),
         )
     )
-    picks = candidates[:QUALITY_PICK_LIMIT]
+    picks, portfolio_summary = allocate_portfolio(
+        candidates,
+        limit=QUALITY_PICK_LIMIT,
+        portfolio_notional_cap_usdt=portfolio_notional_cap_usdt,
+        btc_beta_notional_cap_usdt=btc_beta_notional_cap_usdt,
+        single_symbol_weight_cap=single_symbol_weight_cap,
+        correlation_cluster_weight_cap=correlation_cluster_weight_cap,
+    )
     for quality_rank, row in enumerate(picks, start=1):
-        row["quality_long_pick"] = True
+        derivative = derivatives.get(str(row["symbol"]), {})
+        allocated_notional = finite_number(row.get("recommended_notional_usdt"))
+        ask1 = finite_number(derivative.get("open_futures_ask"))
+        bid1 = finite_number(derivative.get("open_futures_bid"))
+        # Use the same depth snapshot for best quote and VWAP, preserving the
+        # original opening snapshot separately for research/audit purposes.
+        asks = derivative.get("depth_top5_asks") or []
+        bids = derivative.get("depth_top5_bids") or []
+        if asks and bids:
+            ask1, bid1 = float(asks[0][0]), float(bids[0][0])
+            row["execution_quote_time_utc"] = derivative.get("depth_observed_utc")
+        if allocated_notional and ask1 and bid1:
+            depth_payload = {
+                "asks": derivative.get("depth_top5_asks") or [],
+                "bids": derivative.get("depth_top5_bids") or [],
+            }
+            entry_fill = model_long_entry(
+                ask1=ask1,
+                depth_payload=depth_payload,
+                requested_notional=allocated_notional,
+                strength_rank=int(row.get("strength_rank") or 999999),
+            )
+            exit_fill = model_long_exit(
+                bid1=bid1,
+                depth_payload=depth_payload,
+                requested_notional=allocated_notional,
+                strength_rank=int(row.get("strength_rank") or 999999),
+            )
+            row.update(
+                {
+                    "simulated_entry_price": entry_fill.fill_price,
+                    "entry_slippage_bps": entry_fill.slippage_bps,
+                    "exit_slippage_bps": exit_fill.slippage_bps,
+                    "entry_slippage_source": entry_fill.source,
+                    "execution_model_version": entry_fill.model_version,
+                }
+            )
+        validate_final_entry(row, derivative)
+        # The scan publishes plans. A separate fresh watcher observation is
+        # required even when the scan's transient quote passed every check.
+        if row['execution_ready']:
+            row.update(execution_ready=False, entry_status='waiting_15m_confirmation')
+        row["quality_long_pick"] = row["execution_ready"]
         row["quality_long_rank"] = quality_rank
         row["recommendation_reason"] = recommendation_reason(row)
 
+    picks = [row for row in picks if row["execution_ready"]]
+    selected_symbols = {row["symbol"] for row in picks}
+    for row in candidates:
+        if row["symbol"] not in selected_symbols:
+            row["execution_ready"] = False
+    for quality_rank, row in enumerate(picks, start=1):
+        row["quality_long_rank"] = quality_rank
+    portfolio_summary["selected_count"] = len(picks)
+    portfolio_summary["allocated_gross_notional_usdt"] = sum(float(r["recommended_notional_usdt"]) for r in picks)
+    portfolio_summary["allocated_abs_btc_beta_notional_usdt"] = sum(float(r["recommended_notional_usdt"]) * abs(finite_number(r.get("beta_to_btc")) or 0.0) for r in picks)
+    portfolio_summary["correlation_cluster_notionals_usdt"] = {}
+    for row in picks:
+        cluster = str(row.get("correlation_cluster"))
+        totals = portfolio_summary["correlation_cluster_notionals_usdt"]
+        totals[cluster] = totals.get(cluster, 0.0) + float(row["recommended_notional_usdt"])
     state_counts = {"normal": 0, "caution": 0, "blocked": 0}
     for derivative in derivatives.values():
         state = str(derivative.get("crowding_state") or "caution")
@@ -309,18 +606,39 @@ def finalize_quality_picks(
         "complete_symbols": int(derivative_metadata.get("complete_symbols") or 0),
         "coverage_ratio": finite_number(derivative_metadata.get("coverage_ratio")) or 0.0,
         "crowding_state_counts": state_counts,
+        "oi_price_rule": "4h and 24h aligned futures-price/OI quadrants; final contract multiplier is min(base crowding, oi_multiplier)",
         "target_notional_usdt": target_notional_usdt,
     }
     metadata["risk_plan"] = {
         "reference_risk_budget_usdt": risk_budget_usdt,
-        "target_notional_cap_usdt": target_notional_usdt,
-        "position_formula": "min(risk_budget / stop_distance_pct, target_notional * regime_multiplier * crowding_multiplier)",
-        "leverage_note": "leverage and liquidation price are not assumed; verify liquidation remains beyond the strategy stop before live execution",
+        "per_symbol_target_notional_cap_usdt": target_notional_usdt,
+        "position_formula": "first min(risk_budget / stop_distance_pct, per-symbol target_notional * regime * crowding), then apply single-symbol, gross, correlation-cluster and BTC-beta portfolio caps",
+        "leverage_note": "assumed leverage is a research safety gate only; verify account-specific liquidation remains beyond the strategy stop before live execution",
+        "assumed_leverage": assumed_leverage,
+        "maintenance_margin_rate": maintenance_margin_rate,
+        "minimum_liquidation_buffer_pct": minimum_liquidation_buffer_pct,
+        "liquidation_model": "conservative isolated-long approximation; replace with signed Binance leverageBracket before live execution",
     }
+    metadata["portfolio_risk"] = portfolio_summary
     metadata["schedule"] = schedule_observation(
         pipeline_started_utc,
         expected_local_time,
         warning_minutes=lateness_warning_minutes,
+    )
+    prior_versions = metadata.get("versions", {})
+    metadata["versions"] = version_metadata(
+        {
+            "ranking_strategy_config_hash": prior_versions.get(
+                "strategy_config_hash"
+            ),
+            "risk_plan": metadata["risk_plan"],
+            "portfolio_risk_limits": {
+                "portfolio_notional_cap_usdt": portfolio_notional_cap_usdt,
+                "btc_beta_notional_cap_usdt": btc_beta_notional_cap_usdt,
+                "single_symbol_weight_cap": single_symbol_weight_cap,
+                "correlation_cluster_weight_cap": correlation_cluster_weight_cap,
+            },
+        }
     )
     return metadata, rows
 
@@ -336,18 +654,54 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=Path("data"))
     parser.add_argument("--risk-budget-usdt", type=float, default=DEFAULT_RISK_BUDGET_USDT)
     parser.add_argument("--target-notional-usdt", type=float, default=10_000.0)
+    parser.add_argument(
+        "--portfolio-notional-cap-usdt",
+        type=float,
+        default=DEFAULT_PORTFOLIO_NOTIONAL_CAP_USDT,
+    )
+    parser.add_argument(
+        "--btc-beta-notional-cap-usdt",
+        type=float,
+        default=DEFAULT_BTC_BETA_NOTIONAL_CAP_USDT,
+    )
+    parser.add_argument(
+        "--single-symbol-weight-cap",
+        type=float,
+        default=DEFAULT_SINGLE_SYMBOL_WEIGHT_CAP,
+    )
+    parser.add_argument(
+        "--correlation-cluster-weight-cap",
+        type=float,
+        default=DEFAULT_CORRELATION_CLUSTER_WEIGHT_CAP,
+    )
     parser.add_argument("--pipeline-started-utc", required=True)
     parser.add_argument("--expected-local-time")
     parser.add_argument("--lateness-warning-minutes", type=float, default=5.0)
+    parser.add_argument("--assumed-leverage", type=float, default=1.0)
+    parser.add_argument("--maintenance-margin-rate", type=float, default=0.005)
+    parser.add_argument("--minimum-liquidation-buffer-pct", type=float, default=0.5)
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    if args.risk_budget_usdt <= 0 or args.target_notional_usdt <= 0:
-        raise SystemExit("risk budget and target notional must be positive")
+    if (
+        args.risk_budget_usdt <= 0
+        or args.target_notional_usdt <= 0
+        or args.portfolio_notional_cap_usdt <= 0
+        or args.btc_beta_notional_cap_usdt <= 0
+    ):
+        raise SystemExit("risk budget and notional/beta caps must be positive")
+    if not 0 < args.single_symbol_weight_cap <= 1:
+        raise SystemExit("--single-symbol-weight-cap must be in (0, 1]")
+    if not 0 < args.correlation_cluster_weight_cap <= 1:
+        raise SystemExit("--correlation-cluster-weight-cap must be in (0, 1]")
     if args.lateness_warning_minutes < 0:
         raise SystemExit("lateness warning minutes must be non-negative")
+    if args.assumed_leverage < 1.0:
+        raise SystemExit("--assumed-leverage must be >= 1")
+    if args.maintenance_margin_rate < 0 or args.minimum_liquidation_buffer_pct < 0:
+        raise SystemExit("margin rate and liquidation buffer must be non-negative")
     ranking_payload = json.loads(args.ranking.read_text(encoding="utf-8"))
     enrichment_payload = json.loads(args.enrichment.read_text(encoding="utf-8"))
     metadata, rows = finalize_quality_picks(
@@ -356,10 +710,46 @@ def main() -> int:
         risk_budget_usdt=args.risk_budget_usdt,
         target_notional_usdt=args.target_notional_usdt,
         pipeline_started_utc=args.pipeline_started_utc,
+        portfolio_notional_cap_usdt=args.portfolio_notional_cap_usdt,
+        btc_beta_notional_cap_usdt=args.btc_beta_notional_cap_usdt,
+        single_symbol_weight_cap=args.single_symbol_weight_cap,
+        correlation_cluster_weight_cap=args.correlation_cluster_weight_cap,
         expected_local_time=args.expected_local_time,
         lateness_warning_minutes=args.lateness_warning_minutes,
+        assumed_leverage=args.assumed_leverage,
+        maintenance_margin_rate=args.maintenance_margin_rate,
+        minimum_liquidation_buffer_pct=args.minimum_liquidation_buffer_pct,
     )
+    pending = arm_candidates(
+        metadata,
+        rows,
+        armed_at=parse_utc(str(metadata.get("generated_utc") or args.pipeline_started_utc)),
+    )
+    _, watchlist = build_watchlist({"metadata": metadata, "ranking": rows})
+    from pending_execution import merge_pre_breakout
+    pending = merge_pre_breakout(metadata, rows, watchlist, pending)
+    from strategy_diagnostics import screening_report
+    metadata['selection_diagnostics'] = screening_report(rows, pending)
+    metadata["pending_execution"] = {
+        "state": pending.get("status"),
+        "candidate_count": pending.get("candidate_count", 0),
+        "expires_utc": pending.get("expires_utc"),
+        "state_file": PENDING_STATE_FILE,
+        "watch_interval": "15m",
+    }
     write_outputs(args.output_dir, metadata, rows)
+    # The watchlist is produced after derivative enrichment/finalization so it
+    # can apply the same contract-risk state without changing the strength
+    # ranking or the executable quality-pick set.
+    write_pre_breakout_outputs(
+        args.output_dir,
+        {"metadata": metadata, "ranking": rows},
+    )
+    # Keep the 4H arm state beside the report.  The 15m watcher updates this
+    # file atomically and emits execution_ready.json when a candidate passes.
+    from pipeline_utils import atomic_write_json
+
+    atomic_write_json(args.output_dir / PENDING_STATE_FILE, pending)
     picks = [row for row in rows if row.get("quality_long_pick") is True]
     print(
         f"finalized {len(picks)} quality picks after derivative enrichment: "

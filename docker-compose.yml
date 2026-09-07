@@ -1,0 +1,14 @@
+services:
+  binance-strength-scheduler:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Taipei
+      HEALTHCHECK_PING_URL: ${HEALTHCHECK_PING_URL:-}
+      ASSUMED_LEVERAGE: ${ASSUMED_LEVERAGE:-1}
+      MAINTENANCE_MARGIN_RATE: ${MAINTENANCE_MARGIN_RATE:-0.005}
+      MINIMUM_LIQUIDATION_BUFFER_PCT: ${MINIMUM_LIQUIDATION_BUFFER_PCT:-0.5}
+    volumes:
+      - ./data:/app/data
+      - ./.telegram_config.json:/app/.telegram_config.json:ro

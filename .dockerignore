@@ -1,0 +1,11 @@
+.git
+.gitignore
+.DS_Store
+__pycache__/
+*.pyc
+.env
+.env.*
+.telegram_config.json
+data/
+strength_analysis.json
+

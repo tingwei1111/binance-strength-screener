@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from evaluate_shadow_cvd import spearman
+from execution_model import (
+    FillSide,
+    TAIL_FALLBACK_SLIPPAGE_RATE,
+    estimate_fill_from_depth,
+)
 from derivatives_enrichment import (
     compute_depth_metrics,
     compute_funding_metrics,
@@ -15,15 +22,27 @@ from derivatives_enrichment import (
     write_outputs as write_derivative_outputs,
 )
 from finalize_quality_picks import (
+    allocate_portfolio,
     build_execution_plan,
     finalize_quality_picks,
     schedule_observation,
 )
 from rank_binance_strength import (
+    assign_correlation_clusters,
     average_true_range,
+    calculate_shadow_cvd_metrics,
     evaluate_liquidity,
     evaluate_market_regime,
+    robust_z,
 )
+from oi_price_analyzer import (
+    OIPriceQuadrant,
+    analyze_oi_price,
+    classify_quadrant,
+    combined_contract_multiplier,
+)
+from pipeline_utils import STRATEGY_VERSION
+from position_manager import LifecyclePolicy, PositionManager
 from research_store import (
     calculate_outcome,
     connect_database,
@@ -31,6 +50,7 @@ from research_store import (
     outcome_maturity,
     record_daily_research,
 )
+from scheduler import expected_local_slot
 from run_daily_pipeline import (
     PUBLISHED_FILES,
     PipelineError,
@@ -38,16 +58,25 @@ from run_daily_pipeline import (
     validate_derivative_coverage,
     validate_numeric_fields,
 )
-from telegram_delivery import risk_marker, send_messages_idempotently
+from telegram_delivery import (
+    risk_marker,
+    send_documents_idempotently,
+    send_messages_idempotently,
+)
 
 
 class FakeTelegramClient:
     def __init__(self) -> None:
         self.messages: list[str] = []
+        self.documents: list[str] = []
 
     def send_html(self, chat_id: str, text: str) -> dict[str, int]:
         self.messages.append(f"{chat_id}:{text}")
         return {"message_id": len(self.messages)}
+
+    def send_document(self, chat_id: str, document: Path, *, caption: str | None = None) -> dict[str, int]:
+        self.documents.append(f"{chat_id}:{document.name}:{document.read_text(encoding='utf-8')}")
+        return {"message_id": len(self.messages) + len(self.documents)}
 
 
 class MarketRegimeTests(unittest.TestCase):
@@ -110,6 +139,29 @@ class LiquidityTests(unittest.TestCase):
         self.assertEqual(risk_marker({**base, "adl_risk": "LOW"}), "")
 
 
+class RankingRobustnessTests(unittest.TestCase):
+    def test_unclipped_tail_score_resolves_clipped_ties(self) -> None:
+        values = [0.0, 1.0, 2.0, 100.0]
+        clipped = robust_z(values)
+        unclipped = robust_z(values, clip=None)
+        self.assertEqual(clipped[-1], 4.0)
+        self.assertGreater(unclipped[-1], clipped[-1])
+
+    def test_correlation_clusters_require_all_pairs_to_pass(self) -> None:
+        base = {index: float(index % 5 - 2) for index in range(42)}
+        similar = {index: value * 1.1 for index, value in base.items()}
+        inverse = {index: -value for index, value in base.items()}
+        rows = [
+            {"symbol": "AAAUSDT", "_return_series_4h": base},
+            {"symbol": "BBBUSDT", "_return_series_4h": similar},
+            {"symbol": "CCCUSDT", "_return_series_4h": inverse},
+        ]
+        assign_correlation_clusters(rows, limit=3, threshold=0.80)
+        self.assertEqual(rows[0]["correlation_cluster"], rows[1]["correlation_cluster"])
+        self.assertNotEqual(rows[0]["correlation_cluster"], rows[2]["correlation_cluster"])
+        self.assertAlmostEqual(rows[0]["max_peer_correlation"], 1.0)
+
+
 class TelegramIdempotencyTests(unittest.TestCase):
     def test_retry_sends_only_missing_or_changed_parts(self) -> None:
         client = FakeTelegramClient()
@@ -143,6 +195,37 @@ class TelegramIdempotencyTests(unittest.TestCase):
             self.assertEqual(len(client.messages), 3)
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(len(state["deliveries"]), 1)
+
+    def test_tradingview_attachment_is_idempotent(self) -> None:
+        client = FakeTelegramClient()
+        with tempfile.TemporaryDirectory() as temporary:
+            state_path = Path(temporary) / "telegram-state.json"
+            document = Path(temporary) / "tradingview_strength_top50.txt"
+            document.write_text("BINANCE:BTCUSDT", encoding="utf-8")
+            self.assertEqual(
+                send_documents_idempotently(
+                    client,
+                    "123",
+                    [document],
+                    run_id="2026-09-01T12:00:00Z",
+                    state_path=state_path,
+                ),
+                (1, 0),
+            )
+            self.assertEqual(
+                send_documents_idempotently(
+                    client,
+                    "123",
+                    [document],
+                    run_id="2026-09-01T12:00:00Z",
+                    state_path=state_path,
+                ),
+                (0, 1),
+            )
+            self.assertEqual(len(client.documents), 1)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            delivery = next(iter(state["deliveries"].values()))
+            self.assertEqual(delivery["attachments"][document.name]["message_id"], 1)
 
 
 class DerivativesEnrichmentTests(unittest.TestCase):
@@ -255,6 +338,85 @@ class DerivativesEnrichmentTests(unittest.TestCase):
         )
 
 
+class ExecutionModelTests(unittest.TestCase):
+    def test_top_five_depth_vwap_is_applied_above_ask1(self) -> None:
+        fill = estimate_fill_from_depth(
+            side=FillSide.BUY,
+            reference_price=100.0,
+            levels=[[100.0, 2.0], [101.0, 2.0]],
+            requested_notional=250.0,
+            fallback_rate=0.0005,
+        )
+        self.assertTrue(fill.depth_sufficient)
+        self.assertEqual(fill.source, "top5_depth_vwap")
+        self.assertGreater(fill.fill_price, 100.0)
+        self.assertAlmostEqual(
+            fill.fill_price,
+            250.0 / (2.0 + 50.0 / 101.0),
+        )
+
+    def test_top50_tail_uses_conservative_fallback_when_depth_is_short(self) -> None:
+        fill = estimate_fill_from_depth(
+            side=FillSide.BUY,
+            reference_price=100.0,
+            levels=[[100.0, 0.01]],
+            requested_notional=1_000.0,
+            fallback_rate=TAIL_FALLBACK_SLIPPAGE_RATE,
+        )
+        self.assertFalse(fill.depth_sufficient)
+        self.assertEqual(fill.source, "fallback_tail")
+        self.assertAlmostEqual(fill.fill_price, 100.15)
+
+
+class OIPriceAnalyzerTests(unittest.TestCase):
+    def test_all_requested_quadrants(self) -> None:
+        cases = (
+            (1.0, 2.0, False, OIPriceQuadrant.A_LONG_BUILDUP, 1.0),
+            (1.0, -2.0, False, OIPriceQuadrant.B_SHORT_SQUEEZE, 0.5),
+            (-1.0, 2.0, False, OIPriceQuadrant.C_SHORT_BUILDUP, 0.0),
+            (-1.0, -2.0, True, OIPriceQuadrant.D_LONG_LIQUIDATION, 0.5),
+            (-1.0, -2.0, False, OIPriceQuadrant.D_LONG_LIQUIDATION, 0.0),
+        )
+        for price, oi, pullback, quadrant, multiplier in cases:
+            with self.subTest(quadrant=quadrant, pullback=pullback):
+                result = classify_quadrant(
+                    window="4h",
+                    price_change_pct=price,
+                    oi_change_pct=oi,
+                    healthy_pullback=pullback,
+                )
+                self.assertEqual(result.quadrant, quadrant)
+                self.assertEqual(result.multiplier, multiplier)
+
+    def test_final_oi_multiplier_uses_more_conservative_window(self) -> None:
+        result = analyze_oi_price(
+            price_change_4h_pct=1.0,
+            price_change_24h_pct=3.0,
+            oi_change_4h_pct=2.0,
+            oi_change_24h_pct=-1.0,
+            healthy_pullback=False,
+        )
+        self.assertEqual(result["oi_multiplier"], 0.5)
+        self.assertEqual(result["oi_stop_distance_multiplier"], 0.75)
+        self.assertEqual(combined_contract_multiplier(0.5, 1.0), 0.5)
+        self.assertEqual(combined_contract_multiplier(1.0, 0.5), 0.5)
+
+
+class ShadowCVDTests(unittest.TestCase):
+    def test_cvd_uses_taker_buy_base_volume_without_changing_old_factor(self) -> None:
+        bars = [
+            {"base_volume": 100.0, "taker_buy_base_volume": 60.0}
+            for _ in range(6)
+        ]
+        result = calculate_shadow_cvd_metrics(bars)
+        self.assertEqual(result["net_cvd_24h_base"], 120.0)
+        self.assertAlmostEqual(result["taker_ratio_24h"], 0.6)
+        self.assertAlmostEqual(result["shadow_cvd_raw"], 0.2)
+
+    def test_spearman_rank_ic(self) -> None:
+        self.assertAlmostEqual(spearman([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]) or 0.0, 1.0)
+
+
 class DataStructureTests(unittest.TestCase):
     def test_numeric_schema_rejects_numeric_strings(self) -> None:
         validate_numeric_fields(
@@ -320,12 +482,67 @@ class ExecutionPlanningTests(unittest.TestCase):
         self.assertGreater(float(plan["recommended_notional_usdt"]), 0)
         self.assertLessEqual(float(plan["recommended_notional_usdt"]), 2_500.0)
 
+    def test_portfolio_allocator_enforces_single_and_cluster_caps(self) -> None:
+        def candidate(symbol: str, cluster: str) -> dict[str, object]:
+            return {
+                "symbol": symbol,
+                "correlation_cluster": cluster,
+                "beta_to_btc": 1.0,
+                "pre_portfolio_notional_usdt": 6_000.0,
+                "entry_zone_low": 99.0,
+                "entry_zone_high": 101.0,
+                "stop_distance_pct": 10.0,
+                "futures_step_size": 0.01,
+            }
+
+        picks, summary = allocate_portfolio(
+            [
+                candidate("AAAUSDT", "C01"),
+                candidate("BBBUSDT", "C01"),
+                candidate("CCCUSDT", "C02"),
+            ],
+            limit=3,
+            portfolio_notional_cap_usdt=10_000.0,
+            btc_beta_notional_cap_usdt=10_000.0,
+            single_symbol_weight_cap=0.30,
+            correlation_cluster_weight_cap=0.50,
+        )
+        self.assertEqual(
+            [row["recommended_notional_usdt"] for row in picks],
+            [3_000.0, 2_000.0, 3_000.0],
+        )
+        self.assertEqual(summary["allocated_gross_notional_usdt"], 8_000.0)
+        self.assertEqual(summary["correlation_cluster_notionals_usdt"]["C01"], 5_000.0)
+        self.assertIn("PORTFOLIO_CORRELATION_CAP", picks[1]["portfolio_constraint_reasons"])
+
     def test_schedule_lateness_is_measured_in_taipei_time(self) -> None:
         result = schedule_observation(
             "2026-09-02T00:15:25Z", "08:05", warning_minutes=5.0
         )
         self.assertAlmostEqual(result["lateness_minutes"], 10.42, places=2)
         self.assertTrue(result["late_warning"])
+
+    def test_schedule_accepts_second_precision(self) -> None:
+        result = schedule_observation(
+            "2026-09-02T00:00:10Z", "08:00:05", warning_minutes=5.0
+        )
+        self.assertEqual(result["expected_local_time"], "08:00:05")
+        self.assertEqual(result["lateness_minutes"], 0.08)
+
+    def test_four_hour_scheduler_uses_latest_close_slot(self) -> None:
+        taipei = ZoneInfo("Asia/Taipei")
+        self.assertEqual(
+            expected_local_slot(
+                "Asia/Taipei", datetime(2026, 9, 4, 12, 0, 7, tzinfo=taipei)
+            ),
+            "12:00:05",
+        )
+        self.assertEqual(
+            expected_local_slot(
+                "Asia/Taipei", datetime(2026, 9, 5, 0, 0, 1, tzinfo=taipei)
+            ),
+            "20:00:05",
+        )
 
     def test_derivative_coverage_gate_rejects_partial_success(self) -> None:
         with self.assertRaises(PipelineError):
@@ -412,13 +629,13 @@ class ExecutionPlanningTests(unittest.TestCase):
         )
         self.assertEqual(
             [row["symbol"] for row in picks],
-            ["NORMALUSDT", "CAUTIONUSDT"],
+            [],  # Missing quotes and 15m confirmation must fail closed.
         )
         self.assertFalse(rows[2]["execution_ready"])
 
 
 class ResearchStoreTests(unittest.TestCase):
-    def test_outcome_uses_next_perpetual_bar_and_deducts_costs(self) -> None:
+    def test_outcome_uses_captured_fill_and_deducts_exit_costs(self) -> None:
         outcome = calculate_outcome(
             [
                 {
@@ -438,14 +655,19 @@ class ResearchStoreTests(unittest.TestCase):
             ],
             horizon_bars=1,
             fee_bps=10.0,
-            slippage_bps=5.0,
+            entry_price=100.05,
+            entry_time_ms=1_000,
+            entry_slippage_bps=5.0,
+            exit_slippage_bps=5.0,
         )
         assert outcome is not None
-        self.assertAlmostEqual(outcome["gross_return_pct"], 5.0)
-        self.assertAlmostEqual(outcome["mfe_pct"], 10.0)
-        self.assertAlmostEqual(outcome["mae_pct"], -5.0)
+        self.assertAlmostEqual(outcome["exit_price"], 104.9475)
+        self.assertAlmostEqual(outcome["gross_return_pct"], 4.89505247)
+        self.assertAlmostEqual(outcome["mfe_pct"], 9.94502749)
+        self.assertAlmostEqual(outcome["mae_pct"], -5.04747626)
         self.assertAlmostEqual(outcome["funding_cost_pct"], 0.01)
-        self.assertAlmostEqual(outcome["net_return_pct"], 4.84)
+        self.assertAlmostEqual(outcome["net_return_pct"], 4.78505247)
+        self.assertEqual(outcome["slippage_bps"], 10.0)
 
     def test_daily_recording_is_idempotent(self) -> None:
         ranking = {
@@ -563,6 +785,243 @@ class ResearchStoreTests(unittest.TestCase):
         self.assertEqual(maturity["status"], "collecting")
         self.assertFalse(maturity["calibration_ready"])
         self.assertEqual(maturity["outcomes_by_horizon"]["4h"], 0)
+
+    def test_maturity_counts_only_deduplicated_scheduled_observations(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                with connection:
+                    for run_id, run_type in (
+                        ("scheduled-a", "scheduled"),
+                        ("scheduled-b", "scheduled"),
+                        ("manual-a", "manual"),
+                    ):
+                        connection.execute(
+                            """
+                            INSERT INTO signal_runs (
+                                run_id, signal_bar_close_utc, generated_utc,
+                                recorded_utc, regime, regime_multiplier,
+                                ranked_symbols, quality_pick_count, ranking_source,
+                                run_type, data_schema_version, strategy_version,
+                                code_version, strategy_config_hash
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                run_id,
+                                "2026-09-01T11:59:59.999000Z",
+                                "2026-09-01T12:05:00Z",
+                                "2026-09-01T12:05:01Z",
+                                "risk_on",
+                                1.0,
+                                1,
+                                1,
+                                "fixture",
+                                run_type,
+                                3,
+                                STRATEGY_VERSION,
+                                "fixture",
+                                "fixture",
+                            ),
+                        )
+                        connection.execute(
+                            """
+                            INSERT INTO signals (
+                                run_id, symbol, strength_rank, long_candidate,
+                                quality_long_pick
+                            ) VALUES (?, 'AAAUSDT', 1, 1, 1)
+                            """,
+                            (run_id,),
+                        )
+                        connection.execute(
+                            """
+                            INSERT INTO signal_outcomes (
+                                run_id, symbol, horizon, horizon_bars,
+                                entry_time_utc, exit_time_utc, entry_price,
+                                exit_price, gross_return_pct, mfe_pct, mae_pct,
+                                funding_cost_pct, fee_bps, slippage_bps,
+                                net_return_pct, cost_model, resolved_utc
+                            ) VALUES (?, 'AAAUSDT', '4h', 1, ?, ?, 1, 1, 0, 0, 0, 0, 0, 0, 0, 'fixture', ?)
+                            """,
+                            (
+                                run_id,
+                                "2026-09-01T12:00:00Z",
+                                "2026-09-01T16:00:00Z",
+                                "2026-09-01T16:01:00Z",
+                            ),
+                        )
+                maturity = outcome_maturity(
+                    connection, min_outcomes_per_horizon=100
+                )
+            finally:
+                connection.close()
+
+        self.assertEqual(maturity["raw_outcomes_by_horizon"]["4h"], 3)
+        self.assertEqual(maturity["scheduled_raw_outcomes_by_horizon"]["4h"], 2)
+        self.assertEqual(
+            maturity["current_strategy_raw_outcomes_by_horizon"]["4h"], 2
+        )
+        self.assertEqual(maturity["outcomes_by_horizon"]["4h"], 1)
+        self.assertEqual(maturity["independent_signal_bars_by_horizon"]["4h"], 1)
+
+
+class PositionManagerTests(unittest.TestCase):
+    @staticmethod
+    def candidate(
+        *, symbol: str = "AAAUSDT", price: float = 100.0, score: float = 2.0
+    ) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "strength_rank": 1,
+            "strength_score": score,
+            "alpha_raw_pct": 3.0,
+            "close": price,
+            "ema20": 95.0,
+            "atr14": 5.0,
+            "quality_long_pick": True,
+            "execution_ready": True,
+            "entry_status": "ready",
+            "recommended_notional_usdt": 1_000.0,
+            "initial_stop": 90.0,
+            "simulated_entry_price": 100.0,
+            "open_quote_time_utc": "2026-09-01T00:00:05Z",
+        }
+
+    def test_hard_stop_closes_before_rebalance(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                manager = PositionManager(connection, legacy_simulation=True)
+                first = manager.reconcile(
+                    run_id="run-1",
+                    event_time_utc="2026-09-01T00:01:00Z",
+                    ranking_rows=[self.candidate()],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                second = manager.reconcile(
+                    run_id="run-2",
+                    event_time_utc="2026-09-01T04:01:00Z",
+                    ranking_rows=[{**self.candidate(price=89.0), "quality_long_pick": False}],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 89.0}],
+                    market_regime="risk_on",
+                )
+            finally:
+                connection.close()
+        self.assertEqual(first["counts"]["open"], 1)
+        self.assertEqual(second["counts"]["closed_this_run"], 1)
+        self.assertEqual(second["events"][0]["reason"], "HARD_STOP")
+
+    def test_two_r_profit_raises_stop_to_break_even_or_higher(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                manager = PositionManager(connection, legacy_simulation=True)
+                manager.reconcile(
+                    run_id="run-1",
+                    event_time_utc="2026-09-01T00:01:00Z",
+                    ranking_rows=[self.candidate()],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                result = manager.reconcile(
+                    run_id="run-2",
+                    event_time_utc="2026-09-01T04:01:00Z",
+                    ranking_rows=[self.candidate(price=121.0)],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 121.0}],
+                    market_regime="risk_on",
+                )
+            finally:
+                connection.close()
+        stop_events = [event for event in result["events"] if event["event_type"] == "STOP_MOVED"]
+        self.assertEqual(len(stop_events), 1)
+        self.assertGreaterEqual(float(stop_events[0]["details"]["new_stop"]), 100.0)
+
+    def test_time_stop_releases_a_stagnant_position_after_twelve_bars(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                manager = PositionManager(connection, legacy_simulation=True)
+                manager.reconcile(
+                    run_id="run-1", event_time_utc="2026-09-01T00:01:00Z",
+                    ranking_rows=[self.candidate()],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                result = manager.reconcile(
+                    run_id="run-2", event_time_utc="2026-09-03T04:01:00Z",
+                    ranking_rows=[{**self.candidate(price=105.0), "quality_long_pick": False}],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 105.0}],
+                    market_regime="risk_on",
+                )
+            finally:
+                connection.close()
+        self.assertEqual(result["events"][0]["reason"], "TIME_STOP")
+
+    def test_one_alpha_failure_reduces_and_two_failures_close(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                manager = PositionManager(connection, legacy_simulation=True)
+                manager.reconcile(
+                    run_id="run-1", event_time_utc="2026-09-01T00:01:00Z",
+                    ranking_rows=[self.candidate()],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                reduced = manager.reconcile(
+                    run_id="run-2", event_time_utc="2026-09-01T04:01:00Z",
+                    ranking_rows=[{**self.candidate(), "alpha_raw_pct": -1.0, "quality_long_pick": False}],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                closed = manager.reconcile(
+                    run_id="run-3", event_time_utc="2026-09-01T08:01:00Z",
+                    ranking_rows=[{
+                        **self.candidate(price=94.0),
+                        "alpha_raw_pct": -1.0,
+                        "quality_long_pick": False,
+                    }],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 94.0}],
+                    market_regime="risk_on",
+                )
+            finally:
+                connection.close()
+        self.assertEqual(reduced["events"][0]["event_type"], "REDUCE")
+        self.assertEqual(reduced["events"][0]["size_after_notional"], 500.0)
+        self.assertEqual(closed["events"][0]["reason"], "ALPHA_EXHAUSTION")
+
+    def test_rotation_requires_configured_strength_score_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection = connect_database(Path(temporary) / "research.sqlite3")
+            try:
+                manager = PositionManager(
+                    connection, legacy_simulation=True,
+                    policy=LifecyclePolicy(max_positions=1, rotation_score_gap=0.5),
+                )
+                manager.reconcile(
+                    run_id="run-1", event_time_utc="2026-09-01T00:01:00Z",
+                    ranking_rows=[self.candidate(score=1.0)],
+                    derivative_rows=[{"symbol": "AAAUSDT", "mark_price": 100.0}],
+                    market_regime="risk_on",
+                )
+                old = {**self.candidate(score=1.0), "quality_long_pick": False}
+                replacement = self.candidate(symbol="BBBUSDT", score=2.0)
+                result = manager.reconcile(
+                    run_id="run-2", event_time_utc="2026-09-01T04:01:00Z",
+                    ranking_rows=[old, replacement],
+                    derivative_rows=[
+                        {"symbol": "AAAUSDT", "mark_price": 100.0},
+                        {"symbol": "BBBUSDT", "mark_price": 100.0},
+                    ],
+                    market_regime="risk_on",
+                )
+            finally:
+                connection.close()
+        self.assertEqual(
+            [event["reason"] for event in result["events"]],
+            ["ROTATE_SCORE_GAP", "QUALITY_PICK_ENTRY"],
+        )
+        self.assertEqual(result["active_positions"][0]["symbol"], "BBBUSDT")
 
 
 if __name__ == "__main__":

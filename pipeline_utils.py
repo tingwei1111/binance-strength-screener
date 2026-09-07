@@ -16,16 +16,33 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 
-DATA_SCHEMA_VERSION = 2
-STRATEGY_VERSION = "2.0.0"
+DATA_SCHEMA_VERSION = 4
+STRATEGY_VERSION = "2.8.0"
 VERSIONED_SOURCE_FILES = (
+    "execution_audit.py",
+    "position_guard.py",
+    "strategy_diagnostics.py",
+    "strategy_research.py",
+    "entry_quality.py",
+    "entry_research.py",
+    "signal_lifecycle.py",
+    "execution_model.py",
+    "market_snapshot.py",
+    "oi_price_analyzer.py",
+    "position_manager.py",
+    "evaluate_shadow_cvd.py",
+    "healthcheck.py",
+    "scheduler.py",
     "build_binance_universe.py",
     "rank_binance_strength.py",
+    "pre_breakout.py",
     "derivatives_enrichment.py",
     "finalize_quality_picks.py",
     "research_store.py",
     "run_daily_pipeline.py",
     "telegram_delivery.py",
+    "pending_execution.py",
+    "margin_risk.py",
     "pipeline_utils.py",
 )
 

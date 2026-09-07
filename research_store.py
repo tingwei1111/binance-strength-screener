@@ -25,10 +25,10 @@ from derivatives_enrichment import (
     finite_float,
 )
 from pipeline_utils import atomic_write_json, parse_utc
-from pipeline_utils import DATA_SCHEMA_VERSION
+from pipeline_utils import DATA_SCHEMA_VERSION, STRATEGY_VERSION
 
 
-HORIZONS = {"4h": 1, "24h": 6, "3d": 18, "7d": 42}
+HORIZONS = {"4h": 48, "24h": 288, "3d": 864, "7d": 2016}  # 5-minute bars
 DEFAULT_ROUND_TRIP_FEE_BPS = 10.0
 DEFAULT_ROUND_TRIP_SLIPPAGE_BPS = 10.0
 DEFAULT_MIN_OUTCOMES_PER_HORIZON = 100
@@ -59,9 +59,17 @@ CREATE TABLE IF NOT EXISTS signals (
     strength_rank INTEGER NOT NULL,
     strength_percentile REAL,
     strength_score REAL,
+    strength_tiebreak_score REAL,
+    old_vol_score REAL,
+    shadow_cvd_score REAL,
+    shadow_cvd_raw REAL,
+    net_cvd_24h_base REAL,
+    taker_ratio_24h REAL,
     alpha_raw_pct REAL,
     trend_raw_pct REAL,
     beta_to_btc REAL,
+    correlation_cluster TEXT,
+    max_peer_correlation REAL,
     signal_close REAL,
     long_candidate INTEGER NOT NULL,
     quality_long_pick INTEGER NOT NULL,
@@ -71,6 +79,19 @@ CREATE TABLE IF NOT EXISTS signals (
     regime_multiplier REAL,
     crowding_state TEXT,
     crowding_multiplier REAL,
+    pre_portfolio_notional_usdt REAL,
+    recommended_notional_usdt REAL,
+    portfolio_adjustment_multiplier REAL,
+    estimated_loss_at_stop_usdt REAL,
+    portfolio_constraint_reasons TEXT,
+    open_quote_time_utc TEXT,
+    open_futures_ask REAL,
+    open_futures_bid REAL,
+    simulated_entry_price REAL,
+    entry_slippage_bps REAL,
+    exit_slippage_bps REAL,
+    entry_slippage_source TEXT,
+    execution_model_version TEXT,
     PRIMARY KEY (run_id, symbol),
     FOREIGN KEY (run_id) REFERENCES signal_runs(run_id)
 );
@@ -86,6 +107,13 @@ CREATE TABLE IF NOT EXISTS derivative_snapshots (
     open_interest_value_usdt REAL,
     oi_change_4h_pct REAL,
     oi_change_24h_pct REAL,
+    price_change_4h_pct REAL,
+    price_change_24h_pct REAL,
+    oi_quadrant_4h TEXT,
+    oi_quadrant_24h TEXT,
+    oi_multiplier REAL,
+    oi_stop_distance_multiplier REAL,
+    oi_trade_allowed INTEGER,
     basis_rate_bps REAL,
     annualized_basis_rate_pct REAL,
     funding_24h_bps REAL,
@@ -101,6 +129,16 @@ CREATE TABLE IF NOT EXISTS derivative_snapshots (
     target_notional_usdt REAL,
     buy_slippage_bps REAL,
     sell_slippage_bps REAL,
+    open_quote_time_utc TEXT,
+    open_spot_bid REAL,
+    open_spot_ask REAL,
+    open_futures_bid REAL,
+    open_futures_ask REAL,
+    simulated_entry_price REAL,
+    entry_slippage_bps REAL,
+    exit_slippage_bps REAL,
+    entry_slippage_source TEXT,
+    execution_model_version TEXT,
     target_depth_sufficient INTEGER,
     adl_risk TEXT,
     crowding_state TEXT,
@@ -161,10 +199,33 @@ CREATE TABLE IF NOT EXISTS signal_outcomes (
     slippage_bps REAL NOT NULL,
     net_return_pct REAL NOT NULL,
     cost_model TEXT NOT NULL,
+    decision_time_utc TEXT,
+    quote_time_utc TEXT,
+    reference_ask REAL,
+    entry_slippage_bps REAL,
+    exit_slippage_bps REAL,
+    execution_model_version TEXT,
     resolved_utc TEXT NOT NULL,
     PRIMARY KEY (run_id, symbol, horizon),
     FOREIGN KEY (run_id, symbol) REFERENCES signals(run_id, symbol)
 );
+
+CREATE TABLE IF NOT EXISTS shadow_factor_observations (
+    run_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    signal_date TEXT NOT NULL,
+    strength_rank INTEGER NOT NULL,
+    old_vol_score REAL NOT NULL,
+    shadow_cvd_score REAL NOT NULL,
+    forward_4h_ret REAL,
+    forward_24h_ret REAL,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (run_id, symbol),
+    FOREIGN KEY (run_id, symbol) REFERENCES signals(run_id, symbol)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shadow_factor_date
+ON shadow_factor_observations(signal_date, strength_rank);
 """
 
 
@@ -206,7 +267,7 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
         str(row["name"])
         for row in connection.execute("PRAGMA table_info(signal_runs)").fetchall()
     }
-    additions = {
+    run_additions = {
         "signal_bar_close_utc": "TEXT",
         "run_type": "TEXT NOT NULL DEFAULT 'legacy'",
         "data_schema_version": "INTEGER NOT NULL DEFAULT 1",
@@ -214,11 +275,88 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
         "code_version": "TEXT NOT NULL DEFAULT 'legacy'",
         "strategy_config_hash": "TEXT NOT NULL DEFAULT 'legacy'",
     }
+    signal_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(signals)").fetchall()
+    }
+    signal_additions = {
+        "strength_tiebreak_score": "REAL",
+        "correlation_cluster": "TEXT",
+        "max_peer_correlation": "REAL",
+        "pre_portfolio_notional_usdt": "REAL",
+        "recommended_notional_usdt": "REAL",
+        "portfolio_adjustment_multiplier": "REAL",
+        "estimated_loss_at_stop_usdt": "REAL",
+        "portfolio_constraint_reasons": "TEXT",
+        "old_vol_score": "REAL",
+        "shadow_cvd_score": "REAL",
+        "shadow_cvd_raw": "REAL",
+        "net_cvd_24h_base": "REAL",
+        "taker_ratio_24h": "REAL",
+        "open_quote_time_utc": "TEXT",
+        "open_futures_ask": "REAL",
+        "open_futures_bid": "REAL",
+        "simulated_entry_price": "REAL",
+        "entry_slippage_bps": "REAL",
+        "exit_slippage_bps": "REAL",
+        "entry_slippage_source": "TEXT",
+        "execution_model_version": "TEXT",
+    }
+    derivative_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(derivative_snapshots)").fetchall()
+    }
+    derivative_additions = {
+        "price_change_4h_pct": "REAL",
+        "price_change_24h_pct": "REAL",
+        "oi_quadrant_4h": "TEXT",
+        "oi_quadrant_24h": "TEXT",
+        "oi_multiplier": "REAL",
+        "oi_stop_distance_multiplier": "REAL",
+        "oi_trade_allowed": "INTEGER",
+        "open_quote_time_utc": "TEXT",
+        "open_spot_bid": "REAL",
+        "open_spot_ask": "REAL",
+        "open_futures_bid": "REAL",
+        "open_futures_ask": "REAL",
+        "simulated_entry_price": "REAL",
+        "entry_slippage_bps": "REAL",
+        "exit_slippage_bps": "REAL",
+        "entry_slippage_source": "TEXT",
+        "execution_model_version": "TEXT",
+    }
+    outcome_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(signal_outcomes)").fetchall()
+    }
+    outcome_additions = {
+        "decision_time_utc": "TEXT",
+        "quote_time_utc": "TEXT",
+        "reference_ask": "REAL",
+        "entry_slippage_bps": "REAL",
+        "exit_slippage_bps": "REAL",
+        "execution_model_version": "TEXT",
+    }
     with connection:
-        for name, declaration in additions.items():
+        for name, declaration in run_additions.items():
             if name not in columns:
                 connection.execute(
                     f"ALTER TABLE signal_runs ADD COLUMN {name} {declaration}"
+                )
+        for name, declaration in signal_additions.items():
+            if name not in signal_columns:
+                connection.execute(
+                    f"ALTER TABLE signals ADD COLUMN {name} {declaration}"
+                )
+        for name, declaration in derivative_additions.items():
+            if name not in derivative_columns:
+                connection.execute(
+                    f"ALTER TABLE derivative_snapshots ADD COLUMN {name} {declaration}"
+                )
+        for name, declaration in outcome_additions.items():
+            if name not in outcome_columns:
+                connection.execute(
+                    f"ALTER TABLE signal_outcomes ADD COLUMN {name} {declaration}"
                 )
         connection.execute(
             """
@@ -369,89 +507,127 @@ def record_daily_research(
             symbol = str(row["symbol"])
             enriched = dict(enrichment_by_symbol.get(symbol, {}))
             enriched.update(history_by_symbol.get(symbol, {}))
+            signal_values: dict[str, Any] = {
+                "run_id": run_id,
+                "symbol": symbol,
+                "strength_rank": int(row["strength_rank"]),
+                "strength_percentile": finite_float(row.get("strength_percentile")),
+                "strength_score": finite_float(row.get("strength_score")),
+                "strength_tiebreak_score": finite_float(row.get("strength_tiebreak_score")),
+                "old_vol_score": finite_float(row.get("volume_confirmation_z")),
+                "shadow_cvd_score": finite_float(row.get("shadow_cvd_score")),
+                "shadow_cvd_raw": finite_float(row.get("shadow_cvd_raw")),
+                "net_cvd_24h_base": finite_float(row.get("net_cvd_24h_base")),
+                "taker_ratio_24h": finite_float(row.get("taker_ratio_24h")),
+                "alpha_raw_pct": finite_float(row.get("alpha_raw_pct")),
+                "trend_raw_pct": finite_float(row.get("trend_raw_pct")),
+                "beta_to_btc": finite_float(row.get("beta_to_btc")),
+                "correlation_cluster": str(row.get("correlation_cluster") or ""),
+                "max_peer_correlation": finite_float(row.get("max_peer_correlation")),
+                "signal_close": finite_float(row.get("close")),
+                "long_candidate": bool_int(row.get("long_candidate")),
+                "quality_long_pick": bool_int(row.get("quality_long_pick")),
+                "quality_long_rank": integer_or_none(row.get("quality_long_rank")),
+                "trade_setup": str(row.get("trade_setup") or ""),
+                "entry_strategy": str(row.get("entry_strategy") or ""),
+                "regime_multiplier": finite_float(row.get("regime_multiplier")),
+                "crowding_state": str(enriched.get("crowding_state") or "unavailable"),
+                "crowding_multiplier": finite_float(enriched.get("crowding_multiplier")),
+                "pre_portfolio_notional_usdt": finite_float(row.get("pre_portfolio_notional_usdt")),
+                "recommended_notional_usdt": finite_float(row.get("recommended_notional_usdt")),
+                "portfolio_adjustment_multiplier": finite_float(row.get("portfolio_adjustment_multiplier")),
+                "estimated_loss_at_stop_usdt": finite_float(row.get("estimated_loss_at_stop_usdt")),
+                "portfolio_constraint_reasons": str(row.get("portfolio_constraint_reasons") or ""),
+                "open_quote_time_utc": row.get("open_quote_time_utc"),
+                "open_futures_ask": finite_float(row.get("open_futures_ask")),
+                "open_futures_bid": finite_float(row.get("open_futures_bid")),
+                "simulated_entry_price": finite_float(row.get("simulated_entry_price")),
+                "entry_slippage_bps": finite_float(row.get("entry_slippage_bps")),
+                "exit_slippage_bps": finite_float(row.get("exit_slippage_bps")),
+                "entry_slippage_source": str(row.get("entry_slippage_source") or ""),
+                "execution_model_version": str(row.get("execution_model_version") or ""),
+            }
+            signal_columns = tuple(signal_values)
             cursor = connection.execute(
-                """
-                INSERT OR IGNORE INTO signals (
-                    run_id, symbol, strength_rank, strength_percentile,
-                    strength_score, alpha_raw_pct, trend_raw_pct, beta_to_btc,
-                    signal_close, long_candidate, quality_long_pick,
-                    quality_long_rank, trade_setup, entry_strategy,
-                    regime_multiplier, crowding_state, crowding_multiplier
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    symbol,
-                    int(row["strength_rank"]),
-                    finite_float(row.get("strength_percentile")),
-                    finite_float(row.get("strength_score")),
-                    finite_float(row.get("alpha_raw_pct")),
-                    finite_float(row.get("trend_raw_pct")),
-                    finite_float(row.get("beta_to_btc")),
-                    finite_float(row.get("close")),
-                    bool_int(row.get("long_candidate")),
-                    bool_int(row.get("quality_long_pick")),
-                    integer_or_none(row.get("quality_long_rank")),
-                    str(row.get("trade_setup") or ""),
-                    str(row.get("entry_strategy") or ""),
-                    finite_float(row.get("regime_multiplier")),
-                    str(enriched.get("crowding_state") or "unavailable"),
-                    finite_float(enriched.get("crowding_multiplier")),
-                ),
+                f"INSERT OR IGNORE INTO signals ({', '.join(signal_columns)}) "
+                f"VALUES ({', '.join('?' for _ in signal_columns)})",
+                tuple(signal_values[column] for column in signal_columns),
             )
             counts["signals_inserted"] += max(0, cursor.rowcount)
+
+            old_vol_score = signal_values["old_vol_score"]
+            shadow_cvd_score = signal_values["shadow_cvd_score"]
+            if old_vol_score is not None and shadow_cvd_score is not None:
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO shadow_factor_observations (
+                        run_id, symbol, signal_date, strength_rank,
+                        old_vol_score, shadow_cvd_score, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_id, symbol, signal_bar_close_utc[:10],
+                        int(row["strength_rank"]), old_vol_score,
+                        shadow_cvd_score, recorded_utc,
+                    ),
+                )
 
             if not enriched:
                 continue
             observed_utc = str(enriched.get("observed_utc") or recorded_utc)
+            derivative_values: dict[str, Any] = {
+                "run_id": run_id,
+                "symbol": symbol,
+                "observed_utc": observed_utc,
+                "open_interest": finite_float(enriched.get("open_interest")),
+                "open_interest_value_usdt": finite_float(enriched.get("open_interest_value_usdt")),
+                "oi_change_4h_pct": finite_float(enriched.get("oi_change_4h_pct")),
+                "oi_change_24h_pct": finite_float(enriched.get("oi_change_24h_pct")),
+                "price_change_4h_pct": finite_float(enriched.get("price_change_4h_pct")),
+                "price_change_24h_pct": finite_float(enriched.get("price_change_24h_pct")),
+                "oi_quadrant_4h": str(enriched.get("oi_quadrant_4h") or ""),
+                "oi_quadrant_24h": str(enriched.get("oi_quadrant_24h") or ""),
+                "oi_multiplier": finite_float(enriched.get("oi_multiplier")),
+                "oi_stop_distance_multiplier": finite_float(enriched.get("oi_stop_distance_multiplier")),
+                "oi_trade_allowed": bool_int(enriched.get("oi_trade_allowed")),
+                "basis_rate_bps": finite_float(enriched.get("basis_rate_bps")),
+                "annualized_basis_rate_pct": finite_float(enriched.get("annualized_basis_rate_pct")),
+                "funding_24h_bps": finite_float(enriched.get("funding_24h_bps")),
+                "last_funding_rate_bps": finite_float(enriched.get("last_funding_rate_bps")),
+                "mark_price": finite_float(enriched.get("mark_price")),
+                "index_price": finite_float(enriched.get("index_price")),
+                "premium_bps": finite_float(enriched.get("premium_bps")),
+                "spread_bps": finite_float(enriched.get("spread_bps")),
+                "bid_depth_10bps_usdt": finite_float(enriched.get("bid_depth_10bps_usdt")),
+                "ask_depth_10bps_usdt": finite_float(enriched.get("ask_depth_10bps_usdt")),
+                "bid_depth_50bps_usdt": finite_float(enriched.get("bid_depth_50bps_usdt")),
+                "ask_depth_50bps_usdt": finite_float(enriched.get("ask_depth_50bps_usdt")),
+                "target_notional_usdt": finite_float(enriched.get("target_notional_usdt")),
+                "buy_slippage_bps": finite_float(enriched.get("buy_slippage_bps")),
+                "sell_slippage_bps": finite_float(enriched.get("sell_slippage_bps")),
+                "open_quote_time_utc": enriched.get("open_quote_time_utc"),
+                "open_spot_bid": finite_float(enriched.get("open_spot_bid")),
+                "open_spot_ask": finite_float(enriched.get("open_spot_ask")),
+                "open_futures_bid": finite_float(enriched.get("open_futures_bid")),
+                "open_futures_ask": finite_float(enriched.get("open_futures_ask")),
+                "simulated_entry_price": finite_float(enriched.get("simulated_entry_price")),
+                "entry_slippage_bps": finite_float(enriched.get("entry_slippage_bps")),
+                "exit_slippage_bps": finite_float(enriched.get("exit_slippage_bps")),
+                "entry_slippage_source": str(enriched.get("entry_slippage_source") or ""),
+                "execution_model_version": str(enriched.get("execution_model_version") or ""),
+                "target_depth_sufficient": bool_int(enriched.get("target_depth_sufficient")),
+                "adl_risk": str(enriched.get("adl_risk") or ""),
+                "crowding_state": str(enriched.get("crowding_state") or "unavailable"),
+                "crowding_multiplier": finite_float(enriched.get("crowding_multiplier")),
+                "crowding_reasons_json": json.dumps(enriched.get("crowding_reasons", []), ensure_ascii=False),
+                "data_complete": bool_int(enriched.get("data_complete")),
+                "data_errors_json": json.dumps(enriched.get("data_errors", {}), ensure_ascii=False),
+            }
+            derivative_columns = tuple(derivative_values)
             cursor = connection.execute(
-                """
-                INSERT OR IGNORE INTO derivative_snapshots (
-                    run_id, symbol, observed_utc, open_interest,
-                    open_interest_value_usdt, oi_change_4h_pct,
-                    oi_change_24h_pct, basis_rate_bps,
-                    annualized_basis_rate_pct, funding_24h_bps,
-                    last_funding_rate_bps, mark_price, index_price,
-                    premium_bps, spread_bps, bid_depth_10bps_usdt,
-                    ask_depth_10bps_usdt, bid_depth_50bps_usdt,
-                    ask_depth_50bps_usdt, target_notional_usdt,
-                    buy_slippage_bps, sell_slippage_bps,
-                    target_depth_sufficient, adl_risk, crowding_state,
-                    crowding_multiplier, crowding_reasons_json,
-                    data_complete, data_errors_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    symbol,
-                    observed_utc,
-                    finite_float(enriched.get("open_interest")),
-                    finite_float(enriched.get("open_interest_value_usdt")),
-                    finite_float(enriched.get("oi_change_4h_pct")),
-                    finite_float(enriched.get("oi_change_24h_pct")),
-                    finite_float(enriched.get("basis_rate_bps")),
-                    finite_float(enriched.get("annualized_basis_rate_pct")),
-                    finite_float(enriched.get("funding_24h_bps")),
-                    finite_float(enriched.get("last_funding_rate_bps")),
-                    finite_float(enriched.get("mark_price")),
-                    finite_float(enriched.get("index_price")),
-                    finite_float(enriched.get("premium_bps")),
-                    finite_float(enriched.get("spread_bps")),
-                    finite_float(enriched.get("bid_depth_10bps_usdt")),
-                    finite_float(enriched.get("ask_depth_10bps_usdt")),
-                    finite_float(enriched.get("bid_depth_50bps_usdt")),
-                    finite_float(enriched.get("ask_depth_50bps_usdt")),
-                    finite_float(enriched.get("target_notional_usdt")),
-                    finite_float(enriched.get("buy_slippage_bps")),
-                    finite_float(enriched.get("sell_slippage_bps")),
-                    bool_int(enriched.get("target_depth_sufficient")),
-                    str(enriched.get("adl_risk") or ""),
-                    str(enriched.get("crowding_state") or "unavailable"),
-                    finite_float(enriched.get("crowding_multiplier")),
-                    json.dumps(enriched.get("crowding_reasons", []), ensure_ascii=False),
-                    bool_int(enriched.get("data_complete")),
-                    json.dumps(enriched.get("data_errors", {}), ensure_ascii=False),
-                ),
+                f"INSERT OR IGNORE INTO derivative_snapshots ({', '.join(derivative_columns)}) "
+                f"VALUES ({', '.join('?' for _ in derivative_columns)})",
+                tuple(derivative_values[column] for column in derivative_columns),
             )
             counts["snapshots_inserted"] += max(0, cursor.rowcount)
             inserted = _insert_histories(connection, enriched, observed_utc)
@@ -459,6 +635,9 @@ def record_daily_research(
             counts["basis_rows_inserted"] += inserted["basis"]
             counts["funding_rows_inserted"] += inserted["funding"]
     return {"run_id": run_id, **counts}
+
+
+FIVE_MINUTE_MS = 5 * 60 * 1000
 
 
 def normalize_futures_klines(payload: Iterable[list[Any]], server_ms: int) -> list[dict[str, Any]]:
@@ -483,17 +662,36 @@ def normalize_futures_klines(payload: Iterable[list[Any]], server_ms: int) -> li
 def fetch_futures_klines(
     symbol: str, *, start_ms: int, end_ms: int, server_ms: int
 ) -> list[dict[str, Any]]:
-    query = urlencode(
-        {
-            "symbol": symbol,
-            "interval": "4h",
-            "startTime": start_ms,
-            "endTime": end_ms,
-            "limit": 1000,
-        }
+    """Fetch closed 5m futures bars with pagination through the 7-day horizon."""
+    cursor = max(0, start_ms - start_ms % FIVE_MINUTE_MS)
+    rows: list[dict[str, Any]] = []
+    while cursor <= end_ms:
+        query = urlencode(
+            {
+                "symbol": symbol,
+                "interval": "5m",
+                "startTime": cursor,
+                "endTime": end_ms,
+                "limit": 1500,
+            }
+        )
+        payload = fetch_json(f"{FUTURES_BASE}/fapi/v1/klines?{query}")
+        if not isinstance(payload, list):
+            raise ValueError("futures klines expected an array")
+        page = normalize_futures_klines(payload, server_ms)
+        if not page:
+            break
+        rows.extend(page)
+        next_cursor = int(page[-1]["open_time"]) + FIVE_MINUTE_MS
+        if next_cursor <= cursor:
+            raise RuntimeError("futures kline pagination did not advance")
+        cursor = next_cursor
+        if len(payload) < 1500:
+            break
+    return sorted(
+        {int(row["open_time"]): row for row in rows}.values(),
+        key=lambda row: int(row["open_time"]),
     )
-    payload = fetch_json(f"{FUTURES_BASE}/fapi/v1/klines?{query}")
-    return normalize_futures_klines(payload, server_ms)
 
 
 def calculate_outcome(
@@ -502,16 +700,20 @@ def calculate_outcome(
     *,
     horizon_bars: int,
     fee_bps: float,
-    slippage_bps: float,
+    entry_price: float,
+    entry_time_ms: int,
+    entry_slippage_bps: float,
+    exit_slippage_bps: float,
 ) -> dict[str, Any] | None:
     if len(bars) < horizon_bars or horizon_bars <= 0:
         return None
     selected = bars[:horizon_bars]
-    entry_price = finite_float(selected[0].get("open"))
-    exit_price = finite_float(selected[-1].get("close"))
-    if entry_price is None or exit_price is None or entry_price <= 0:
+    modeled_entry = finite_float(entry_price)
+    reference_exit = finite_float(selected[-1].get("close"))
+    if modeled_entry is None or reference_exit is None or modeled_entry <= 0:
         return None
-    entry_ms = int(selected[0]["open_time"])
+    exit_price = reference_exit * (1.0 - exit_slippage_bps / 10_000.0)
+    entry_ms = int(entry_time_ms)
     exit_ms = int(selected[-1]["close_time"])
     funding_cost_pct = 0.0
     for row in funding_rows:
@@ -519,26 +721,27 @@ def calculate_outcome(
         rate = finite_float(row.get("funding_rate"))
         if entry_ms <= timestamp <= exit_ms and rate is not None:
             funding_cost_pct += rate * 100.0
-    gross_return_pct = (exit_price / entry_price - 1.0) * 100.0
-    mfe_pct = (max(float(row["high"]) for row in selected) / entry_price - 1.0) * 100.0
-    mae_pct = (min(float(row["low"]) for row in selected) / entry_price - 1.0) * 100.0
+    gross_return_pct = (exit_price / modeled_entry - 1.0) * 100.0
+    mfe_pct = (max(float(row["high"]) for row in selected) / modeled_entry - 1.0) * 100.0
+    mae_pct = (min(float(row["low"]) for row in selected) / modeled_entry - 1.0) * 100.0
     net_return_pct = (
         gross_return_pct
         - funding_cost_pct
         - fee_bps / 100.0
-        - slippage_bps / 100.0
     )
     return {
         "entry_time_utc": utc_from_ms(entry_ms),
         "exit_time_utc": utc_from_ms(exit_ms),
-        "entry_price": entry_price,
+        "entry_price": modeled_entry,
         "exit_price": exit_price,
         "gross_return_pct": gross_return_pct,
         "mfe_pct": mfe_pct,
         "mae_pct": mae_pct,
         "funding_cost_pct": funding_cost_pct,
         "fee_bps": fee_bps,
-        "slippage_bps": slippage_bps,
+        "slippage_bps": entry_slippage_bps + exit_slippage_bps,
+        "entry_slippage_bps": entry_slippage_bps,
+        "exit_slippage_bps": exit_slippage_bps,
         "net_return_pct": net_return_pct,
     }
 
@@ -582,15 +785,39 @@ def update_forward_outcomes(
     default_slippage_bps: float = DEFAULT_ROUND_TRIP_SLIPPAGE_BPS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    """Resolve quality-pick returns from captured Ask1 fills and 5m futures bars.
+
+    ``default_slippage_bps`` is retained for CLI compatibility with legacy runs.
+    New schema-v4 runs already persist rank-aware fallback or Top-5 depth impact
+    in ``signals`` and never substitute a next-bar open.
+    """
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=9)).isoformat().replace("+00:00", "Z")
     pending = connection.execute(
         """
-        SELECT s.run_id, s.symbol, r.signal_bar_close_utc
-        FROM signals AS s
-        JOIN signal_runs AS r ON r.run_id = s.run_id
-        WHERE s.quality_long_pick = 1 AND r.signal_bar_close_utc >= ?
-        ORDER BY s.symbol, r.signal_bar_close_utc, s.run_id
+        WITH eligible AS (
+            SELECT s.run_id, s.symbol, r.signal_bar_close_utc, r.generated_utc,
+                   s.open_quote_time_utc, s.open_futures_ask,
+                   s.simulated_entry_price, s.entry_slippage_bps,
+                   s.exit_slippage_bps, s.entry_slippage_source,
+                   s.execution_model_version,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY r.signal_bar_close_utc, s.symbol,
+                                    r.strategy_version, r.strategy_config_hash
+                       ORDER BY r.generated_utc, s.run_id
+                   ) AS duplicate_rank
+            FROM signals AS s
+            JOIN signal_runs AS r ON r.run_id = s.run_id
+            WHERE s.strength_rank <= 50
+              AND r.run_type = 'scheduled'
+              AND r.signal_bar_close_utc >= ?
+              AND s.open_quote_time_utc IS NOT NULL
+              AND s.simulated_entry_price IS NOT NULL
+        )
+        SELECT *
+        FROM eligible
+        WHERE duplicate_rank = 1
+        ORDER BY symbol, signal_bar_close_utc, run_id
         """,
         (cutoff,),
     ).fetchall()
@@ -598,7 +825,12 @@ def update_forward_outcomes(
     for row in pending:
         by_symbol.setdefault(str(row["symbol"]), []).append(row)
     if not by_symbol:
-        return {"outcomes_inserted": 0, "funding_rows_inserted": 0, "errors": {}}
+        return {
+            "outcomes_inserted": 0,
+            "funding_rows_inserted": 0,
+            "errors": {},
+            "execution_model": "captured Ask1 plus Top-5 depth; no next-bar open",
+        }
 
     errors: dict[str, str] = {}
     inserted = 0
@@ -614,7 +846,7 @@ def update_forward_outcomes(
 
     for symbol, signals in by_symbol.items():
         earliest_ms = min(
-            int(parse_utc(str(row["signal_bar_close_utc"])).timestamp() * 1000) + 1
+            int(parse_utc(str(row["open_quote_time_utc"])).timestamp() * 1000)
             for row in signals
         )
         try:
@@ -636,36 +868,22 @@ def update_forward_outcomes(
 
         for signal in signals:
             run_id = str(signal["run_id"])
-            signal_start_ms = (
-                int(
-                    parse_utc(str(signal["signal_bar_close_utc"])).timestamp()
-                    * 1000
-                )
-                + 1
+            entry_ms = int(
+                parse_utc(str(signal["open_quote_time_utc"])).timestamp() * 1000
             )
-            signal_bars = [row for row in bars if int(row["open_time"]) >= signal_start_ms]
-            if signal_bars and int(signal_bars[0]["open_time"]) > signal_start_ms + 1_000:
-                errors[f"{symbol}:{run_id}"] = "next 4h perpetual entry bar is missing"
+            # Include the 5m candle containing the 08:00:05 quote.  Entry itself
+            # comes from the captured quote/depth model, never the candle open.
+            signal_bars = [row for row in bars if int(row["close_time"]) >= entry_ms]
+            entry_price = finite_float(signal["simulated_entry_price"])
+            entry_slippage = finite_float(signal["entry_slippage_bps"])
+            exit_slippage = finite_float(signal["exit_slippage_bps"])
+            if entry_price is None or entry_slippage is None or exit_slippage is None:
+                errors[f"{symbol}:{run_id}"] = "captured execution model is incomplete"
                 continue
-            depth = connection.execute(
-                """
-                SELECT buy_slippage_bps, sell_slippage_bps,
-                       target_depth_sufficient
-                FROM derivative_snapshots
-                WHERE run_id = ? AND symbol = ?
-                ORDER BY observed_utc ASC
-                LIMIT 1
-                """,
-                (run_id, symbol),
-            ).fetchone()
-            buy = finite_float(depth["buy_slippage_bps"]) if depth else None
-            sell = finite_float(depth["sell_slippage_bps"]) if depth else None
-            if depth and bool(depth["target_depth_sufficient"]) and buy is not None and sell is not None:
-                slippage_bps = buy + sell
-                cost_model = "actual_funding+snapshot_depth+configured_taker_fee"
-            else:
-                slippage_bps = default_slippage_bps
-                cost_model = "actual_funding+fallback_slippage+configured_taker_fee"
+            cost_model = (
+                "captured_ask1+top5_depth_or_rank_fallback+actual_funding+"
+                "configured_taker_fee"
+            )
 
             for horizon, horizon_bars in HORIZONS.items():
                 if connection.execute(
@@ -681,7 +899,10 @@ def update_forward_outcomes(
                     funding,
                     horizon_bars=horizon_bars,
                     fee_bps=fee_bps,
-                    slippage_bps=slippage_bps,
+                    entry_price=entry_price,
+                    entry_time_ms=entry_ms,
+                    entry_slippage_bps=entry_slippage,
+                    exit_slippage_bps=exit_slippage,
                 )
                 if outcome is None:
                     continue
@@ -693,8 +914,10 @@ def update_forward_outcomes(
                             entry_time_utc, exit_time_utc, entry_price,
                             exit_price, gross_return_pct, mfe_pct, mae_pct,
                             funding_cost_pct, fee_bps, slippage_bps,
-                            net_return_pct, cost_model, resolved_utc
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            net_return_pct, cost_model, decision_time_utc,
+                            quote_time_utc, reference_ask, entry_slippage_bps,
+                            exit_slippage_bps, execution_model_version, resolved_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             run_id,
@@ -713,6 +936,12 @@ def update_forward_outcomes(
                             outcome["slippage_bps"],
                             outcome["net_return_pct"],
                             cost_model,
+                            str(signal["generated_utc"]),
+                            str(signal["open_quote_time_utc"]),
+                            finite_float(signal["open_futures_ask"]),
+                            outcome["entry_slippage_bps"],
+                            outcome["exit_slippage_bps"],
+                            str(signal["execution_model_version"] or "unknown"),
                             utc_now(),
                         ),
                     )
@@ -721,7 +950,41 @@ def update_forward_outcomes(
         "outcomes_inserted": inserted,
         "funding_rows_inserted": funding_inserted,
         "errors": errors,
+        "execution_model": "captured Ask1 plus Top-5 depth; no next-bar open",
     }
+
+
+def sync_shadow_forward_returns(connection: sqlite3.Connection) -> int:
+    """Attach gross 4H/24H returns to shadow observations when resolved."""
+    with connection:
+        cursor = connection.execute(
+            """
+            UPDATE shadow_factor_observations AS shadow
+            SET forward_4h_ret = COALESCE(
+                    forward_4h_ret,
+                    (SELECT gross_return_pct FROM signal_outcomes AS outcome
+                     WHERE outcome.run_id = shadow.run_id
+                       AND outcome.symbol = shadow.symbol
+                       AND outcome.horizon = '4h')
+                ),
+                forward_24h_ret = COALESCE(
+                    forward_24h_ret,
+                    (SELECT gross_return_pct FROM signal_outcomes AS outcome
+                     WHERE outcome.run_id = shadow.run_id
+                       AND outcome.symbol = shadow.symbol
+                       AND outcome.horizon = '24h')
+                ),
+                updated_utc = ?
+            WHERE EXISTS (
+                SELECT 1 FROM signal_outcomes AS outcome
+                WHERE outcome.run_id = shadow.run_id
+                  AND outcome.symbol = shadow.symbol
+                  AND outcome.horizon IN ('4h', '24h')
+            )
+            """,
+            (utc_now(),),
+        )
+    return max(0, cursor.rowcount)
 
 
 def database_counts(connection: sqlite3.Connection) -> dict[str, int]:
@@ -733,29 +996,97 @@ def database_counts(connection: sqlite3.Connection) -> dict[str, int]:
         "basis_history",
         "funding_history",
         "signal_outcomes",
+        "shadow_factor_observations",
+        "positions",
+        "position_events",
     )
     return {
         table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
         for table in tables
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
     }
 
 
 def outcome_maturity(
-    connection: sqlite3.Connection, *, min_outcomes_per_horizon: int
+    connection: sqlite3.Connection,
+    *,
+    min_outcomes_per_horizon: int,
+    strategy_version: str = STRATEGY_VERSION,
+    strategy_config_hash: str | None = None,
 ) -> dict[str, Any]:
     """Expose a calibration gate without claiming statistical validity."""
-    rows = connection.execute(
+    if strategy_config_hash is None:
+        latest = connection.execute(
+            """
+            SELECT strategy_config_hash
+            FROM signal_runs
+            WHERE run_type = 'scheduled' AND strategy_version = ?
+            ORDER BY generated_utc DESC, run_id DESC
+            LIMIT 1
+            """,
+            (strategy_version,),
+        ).fetchone()
+        strategy_config_hash = (
+            str(latest["strategy_config_hash"]) if latest is not None else None
+        )
+    raw_rows = connection.execute(
         """
         SELECT horizon, COUNT(*) AS outcome_count
-        FROM signal_outcomes
+        FROM signal_outcomes AS o
+        JOIN signals AS s ON s.run_id = o.run_id AND s.symbol = o.symbol
+        WHERE s.quality_long_pick = 1
         GROUP BY horizon
         """
     ).fetchall()
+    scheduled_rows = connection.execute(
+        """
+        SELECT o.horizon, COUNT(*) AS raw_count
+        FROM signal_outcomes AS o
+        JOIN signal_runs AS r ON r.run_id = o.run_id
+        JOIN signals AS s ON s.run_id = o.run_id AND s.symbol = o.symbol
+        WHERE r.run_type = 'scheduled' AND s.quality_long_pick = 1
+        GROUP BY o.horizon
+        """
+    ).fetchall()
+    eligible_rows = []
+    if strategy_config_hash is not None:
+        eligible_rows = connection.execute(
+            """
+            SELECT o.horizon, COUNT(*) AS raw_count,
+                   COUNT(DISTINCT r.signal_bar_close_utc || '|' || o.symbol) AS outcome_count,
+                   COUNT(DISTINCT r.signal_bar_close_utc) AS signal_bar_count
+            FROM signal_outcomes AS o
+            JOIN signal_runs AS r ON r.run_id = o.run_id
+            JOIN signals AS s ON s.run_id = o.run_id AND s.symbol = o.symbol
+            WHERE r.run_type = 'scheduled'
+              AND s.quality_long_pick = 1
+              AND r.strategy_version = ?
+              AND r.strategy_config_hash = ?
+            GROUP BY o.horizon
+            """,
+            (strategy_version, strategy_config_hash),
+        ).fetchall()
     counts = {horizon: 0 for horizon in HORIZONS}
-    for row in rows:
+    raw_counts = {horizon: 0 for horizon in HORIZONS}
+    scheduled_raw_counts = {horizon: 0 for horizon in HORIZONS}
+    current_strategy_raw_counts = {horizon: 0 for horizon in HORIZONS}
+    signal_bar_counts = {horizon: 0 for horizon in HORIZONS}
+    for row in raw_rows:
+        horizon = str(row["horizon"])
+        if horizon in raw_counts:
+            raw_counts[horizon] = int(row["outcome_count"])
+    for row in scheduled_rows:
+        horizon = str(row["horizon"])
+        if horizon in scheduled_raw_counts:
+            scheduled_raw_counts[horizon] = int(row["raw_count"])
+    for row in eligible_rows:
         horizon = str(row["horizon"])
         if horizon in counts:
             counts[horizon] = int(row["outcome_count"])
+            current_strategy_raw_counts[horizon] = int(row["raw_count"])
+            signal_bar_counts[horizon] = int(row["signal_bar_count"])
     ready = all(
         count >= min_outcomes_per_horizon for count in counts.values()
     )
@@ -764,10 +1095,19 @@ def outcome_maturity(
         "calibration_ready": ready,
         "minimum_outcomes_per_horizon": min_outcomes_per_horizon,
         "outcomes_by_horizon": counts,
+        "raw_outcomes_by_horizon": raw_counts,
+        "scheduled_raw_outcomes_by_horizon": scheduled_raw_counts,
+        "current_strategy_raw_outcomes_by_horizon": current_strategy_raw_counts,
+        "independent_signal_bars_by_horizon": signal_bar_counts,
+        "included_run_types": ["scheduled"],
+        "strategy_version": strategy_version,
+        "strategy_config_hash": strategy_config_hash,
         "total_outcomes": sum(counts.values()),
         "note": (
-            "This gate only prevents premature tuning; reaching it does not prove "
-            "that the strategy is profitable or statistically stable."
+            "Calibration counts only scheduled runs from the selected strategy "
+            "version and configuration, then deduplicates the same signal bar plus "
+            "symbol. Manual tests and reruns remain auditable but do not inflate "
+            "maturity. Reaching the gate does not prove profitability."
         ),
     }
 
@@ -857,22 +1197,36 @@ def main() -> int:
                 default_slippage_bps=args.default_round_trip_slippage_bps,
             )
         )
+        shadow_rows_updated = sync_shadow_forward_returns(connection)
         status = {
             "status": "success" if not outcomes["errors"] else "success_with_warnings",
             "completed_utc": utc_now(),
             "database": str(args.database.resolve()),
             "record": record,
             "outcomes": outcomes,
+            "shadow_forward_rows_updated": shadow_rows_updated,
             "counts": database_counts(connection),
             "maturity": outcome_maturity(
                 connection,
                 min_outcomes_per_horizon=args.min_outcomes_per_horizon,
+                strategy_version=str(
+                    ranking_payload.get("metadata", {})
+                    .get("versions", {})
+                    .get("strategy_version")
+                    or STRATEGY_VERSION
+                ),
+                strategy_config_hash=(
+                    ranking_payload.get("metadata", {})
+                    .get("versions", {})
+                    .get("strategy_config_hash")
+                ),
             ),
             "cost_assumptions": {
                 "round_trip_taker_fee_bps": args.round_trip_fee_bps,
                 "fallback_round_trip_slippage_bps": args.default_round_trip_slippage_bps,
                 "funding": "actual published funding events between simulated entry and exit",
-                "entry": "next fully closed 4h USDⓈ-M perpetual bar open",
+                "entry": "captured USDⓈ-M Ask1 plus Top-5 depth impact or rank-aware conservative fallback; never next-bar open",
+                "path_resolution": "closed 5m USDⓈ-M perpetual bars",
             },
         }
         atomic_write_json(args.status_file, status)

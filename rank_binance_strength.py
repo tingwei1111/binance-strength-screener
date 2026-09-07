@@ -43,13 +43,21 @@ CSV_FIELDS = [
     "symbol",
     "base_asset",
     "strength_score",
+    "strength_tiebreak_score",
     "alpha_z",
     "trend_z",
     "volume_confirmation_z",
+    "shadow_cvd_score",
     "alpha_raw_pct",
     "trend_raw_pct",
     "volume_confirmation_raw",
+    "shadow_cvd_raw",
+    "net_cvd_24h_base",
+    "taker_buy_base_volume_24h",
+    "taker_ratio_24h",
     "beta_to_btc",
+    "correlation_cluster",
+    "max_peer_correlation",
     "return_24h_pct",
     "return_3d_pct",
     "return_7d_pct",
@@ -71,6 +79,12 @@ CSV_FIELDS = [
     "atr14",
     "atr14_pct",
     "prior_high_20",
+    "vcp_contraction_ratio",
+    "volume_dryup_ratio",
+    "ma_spread_pct",
+    "pivot_distance_atr",
+    "support_20",
+    "shakeout",
     "alpha_positive",
     "trend_positive",
     "above_ema20",
@@ -104,15 +118,52 @@ CSV_FIELDS = [
     "execution_reasons",
     "execution_ready",
     "crowding_multiplier",
+    "oi_quadrant_4h",
+    "oi_quadrant_24h",
+    "oi_multiplier",
+    "oi_stop_distance_multiplier",
+    "oi_trade_allowed",
+    "price_change_4h_pct",
+    "price_change_24h_pct",
+    "oi_change_4h_pct",
+    "oi_change_24h_pct",
+    "open_quote_time_utc",
+    "open_spot_bid",
+    "open_spot_ask",
+    "open_futures_bid",
+    "open_futures_ask",
+    "simulated_entry_price",
+    "entry_slippage_bps",
+    "exit_slippage_bps",
+    "entry_slippage_source",
+    "execution_model_version",
+    "entry_status",
+    "quote_depth_valid",
+    "execution_quote_time_utc",
     "final_risk_multiplier",
     "entry_zone_low",
     "entry_zone_high",
     "initial_stop",
     "trend_invalidation",
     "stop_distance_pct",
+    "stop_distance_multiplier",
+    "reference_risk_budget_usdt",
+    "effective_risk_budget_usdt",
+    "assumed_leverage",
+    "maintenance_margin_rate",
+    "taker_fee_rate",
+    "estimated_liquidation_price",
+    "stop_to_liquidation_buffer_pct",
+    "minimum_liquidation_buffer_pct",
+    "liquidation_safe",
+    "liquidation_model",
     "risk_budget_usdt",
+    "pre_portfolio_notional_usdt",
     "recommended_notional_usdt",
     "recommended_quantity",
+    "portfolio_adjustment_multiplier",
+    "estimated_loss_at_stop_usdt",
+    "portfolio_constraint_reasons",
     "quality_long_pick",
     "quality_long_rank",
     "recommendation_reason",
@@ -124,6 +175,9 @@ QUALITY_PICK_LIMIT = 5
 DEFAULT_MIN_SPOT_VOLUME_USDT = 1_000_000.0
 DEFAULT_MIN_FUTURES_VOLUME_USDT = 5_000_000.0
 MIN_RANKING_COVERAGE = 0.98
+CORRELATION_LOOKBACK_BARS = 42
+CORRELATION_CLUSTER_THRESHOLD = 0.80
+CORRELATION_CLUSTER_UNIVERSE = 50
 
 
 def fetch_json(url: str, *, attempts: int = 3) -> Any:
@@ -167,7 +221,9 @@ def fetch_closed_klines(symbol: str, bars: int, server_ms: int) -> list[dict[str
             "high": float(item[2]),
             "low": float(item[3]),
             "close": float(item[4]),
+            "base_volume": float(item[5]),
             "quote_volume": float(item[7]),
+            "taker_buy_base_volume": float(item[9]),
         })
     return rows
 
@@ -262,13 +318,112 @@ def linear_trend_quality(closes: list[float], window: int = 20) -> float:
     return slope * window * r_squared
 
 
-def robust_z(values: list[float]) -> list[float]:
+def robust_z(values: list[float], *, clip: float | None = 4.0) -> list[float]:
     center = statistics.median(values)
     mad = statistics.median(abs(value - center) for value in values)
     scale = 1.4826 * mad
     if scale <= 1e-12:
         scale = statistics.pstdev(values) or 1.0
-    return [max(-4.0, min(4.0, (value - center) / scale)) for value in values]
+    scores = [(value - center) / scale for value in values]
+    if clip is None:
+        return scores
+    return [max(-clip, min(clip, score)) for score in scores]
+
+
+def recent_return_series(
+    bars: list[dict[str, float | int]], lookback: int = CORRELATION_LOOKBACK_BARS
+) -> dict[int, float]:
+    """Return timestamp-keyed, gap-safe 4h log returns for correlation checks."""
+    returns: list[tuple[int, float]] = []
+    for previous, current in zip(bars, bars[1:]):
+        previous_time = int(previous["open_time"])
+        current_time = int(current["open_time"])
+        previous_close = float(previous["close"])
+        current_close = float(current["close"])
+        if current_time - previous_time != INTERVAL_MS:
+            continue
+        if previous_close <= 0 or current_close <= 0:
+            continue
+        returns.append((current_time, math.log(current_close / previous_close)))
+    return dict(returns[-lookback:])
+
+
+def pearson_correlation(
+    left: dict[int, float],
+    right: dict[int, float],
+    *,
+    minimum_overlap: int = 30,
+) -> float | None:
+    times = sorted(left.keys() & right.keys())
+    if len(times) < minimum_overlap:
+        return None
+    left_values = [left[timestamp] for timestamp in times]
+    right_values = [right[timestamp] for timestamp in times]
+    left_mean = statistics.fmean(left_values)
+    right_mean = statistics.fmean(right_values)
+    covariance = sum(
+        (left_value - left_mean) * (right_value - right_mean)
+        for left_value, right_value in zip(left_values, right_values)
+    )
+    left_variance = sum((value - left_mean) ** 2 for value in left_values)
+    right_variance = sum((value - right_mean) ** 2 for value in right_values)
+    denominator = math.sqrt(left_variance * right_variance)
+    if denominator <= 1e-18:
+        return None
+    return max(-1.0, min(1.0, covariance / denominator))
+
+
+def assign_correlation_clusters(
+    rows: list[dict[str, Any]],
+    *,
+    limit: int = CORRELATION_CLUSTER_UNIVERSE,
+    threshold: float = CORRELATION_CLUSTER_THRESHOLD,
+) -> None:
+    """Assign complete-link clusters so every pair in a cluster is highly correlated."""
+    clusters: list[list[dict[str, Any]]] = []
+    selected = rows[:limit]
+    for row in selected:
+        best_cluster: list[dict[str, Any]] | None = None
+        best_average = -2.0
+        for cluster in clusters:
+            correlations = [
+                pearson_correlation(
+                    row["_return_series_4h"], member["_return_series_4h"]
+                )
+                for member in cluster
+            ]
+            if any(value is None or value < threshold for value in correlations):
+                continue
+            average = statistics.fmean(
+                value for value in correlations if value is not None
+            )
+            if average > best_average:
+                best_cluster = cluster
+                best_average = average
+        if best_cluster is None:
+            clusters.append([row])
+        else:
+            best_cluster.append(row)
+
+    for cluster_number, cluster in enumerate(clusters, start=1):
+        cluster_id = f"C{cluster_number:02d}"
+        for row in cluster:
+            row["correlation_cluster"] = cluster_id
+
+    for row in selected:
+        correlations = [
+            pearson_correlation(
+                row["_return_series_4h"], peer["_return_series_4h"]
+            )
+            for peer in selected
+            if peer is not row
+        ]
+        available = [value for value in correlations if value is not None]
+        row["max_peer_correlation"] = max(available) if available else None
+
+    for row in rows[limit:]:
+        row["correlation_cluster"] = None
+        row["max_peer_correlation"] = None
 
 
 def format_number(value: float, digits: int = 6) -> float:
@@ -409,6 +564,81 @@ def prior_breakout_exists(closes: list[float], quote_volumes: list[float]) -> bo
     return False
 
 
+def pre_breakout_metrics(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    quote_volumes: list[float],
+    *,
+    atr14: float,
+) -> dict[str, float | bool]:
+    """Calculate current-only compression metrics for the pre-breakout layer.
+
+    All windows end at the latest closed 4H candle.  The previous window is
+    intentionally separated from the recent window so the ratios cannot use
+    future bars or the currently forming candle.
+    """
+    if len(closes) < 40 or len(highs) != len(lows) or len(closes) != len(quote_volumes):
+        raise ValueError("pre-breakout metrics require 40 aligned OHLCV bars")
+    ranges = [
+        (high - low) / close if close > 0 else 0.0
+        for high, low, close in zip(highs, lows, closes)
+    ]
+    recent_range = statistics.fmean(ranges[-5:])
+    prior_range = statistics.fmean(ranges[-20:-5])
+    vcp_ratio = recent_range / prior_range if prior_range > 0 else 1.0
+    recent_volume = statistics.fmean(quote_volumes[-3:])
+    prior_volume = statistics.median(quote_volumes[-23:-3])
+    dryup_ratio = recent_volume / prior_volume if prior_volume > 0 else 1.0
+    ema10 = ema(closes, 10)[-1]
+    ema20 = ema(closes, 20)[-1]
+    ema50 = ema(closes, 50)[-1]
+    ma_spread_pct = (max(ema10, ema20, ema50) - min(ema10, ema20, ema50)) / closes[-1] * 100.0
+    prior_high = max(closes[-21:-1])
+    support = min(closes[-21:-1])
+    pivot_distance_atr = (prior_high - closes[-1]) / atr14 if atr14 > 0 else 999.0
+    lower_wick = min(closes[-1], highs[-1]) - lows[-1]
+    candle_range = max(highs[-1] - lows[-1], 1e-12)
+    shakeout = bool(lows[-1] < support and closes[-1] > support and lower_wick / candle_range >= 0.45)
+    return {
+        "vcp_contraction_ratio": vcp_ratio,
+        "volume_dryup_ratio": dryup_ratio,
+        "ma_spread_pct": ma_spread_pct,
+        "pivot_distance_atr": pivot_distance_atr,
+        "support_20": support,
+        "shakeout": shakeout,
+    }
+
+
+def calculate_shadow_cvd_metrics(
+    bars: list[dict[str, float | int]], *, lookback_bars: int = 6
+) -> dict[str, float]:
+    """Calculate the 24H Spot Taker CVD shadow factor from closed 4H bars.
+
+    Binance reports total base volume and taker-buy base volume.  The taker-sell
+    side is therefore ``total - taker_buy`` and Net CVD is ``2*taker_buy-total``.
+    The normalized value is used for the cross-sectional Z-score so large-cap
+    coins do not win merely because their raw base volume is larger.
+    """
+    selected = bars[-lookback_bars:]
+    if len(selected) < lookback_bars:
+        raise ValueError(f"need {lookback_bars} bars for shadow CVD")
+    total_volume = sum(float(row.get("base_volume") or 0.0) for row in selected)
+    taker_buy = sum(
+        float(row.get("taker_buy_base_volume") or 0.0) for row in selected
+    )
+    if total_volume <= 0:
+        raise ValueError("shadow CVD requires positive base volume")
+    net_cvd = 2.0 * taker_buy - total_volume
+    taker_ratio = taker_buy / total_volume
+    return {
+        "net_cvd_24h_base": net_cvd,
+        "taker_buy_base_volume_24h": taker_buy,
+        "taker_ratio_24h": taker_ratio,
+        "shadow_cvd_raw": net_cvd / total_volume,
+    }
+
+
 def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[dict[str, float | int]]) -> dict[str, Any]:
     if len(bars) < 220:
         raise ValueError("fewer than 220 closed 4h bars")
@@ -416,6 +646,7 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
     highs = [float(item["high"]) for item in bars]
     lows = [float(item["low"]) for item in bars]
     quote_volumes = [float(item["quote_volume"]) for item in bars]
+    shadow_cvd = calculate_shadow_cvd_metrics(bars)
     coin_by_time = {int(item["open_time"]): float(item["close"]) for item in bars}
     btc_by_time = {int(item["open_time"]): float(item["close"]) for item in btc}
     beta = ols_beta(coin_by_time, btc_by_time)
@@ -463,6 +694,13 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
 
     prior_high_20 = max(closes[-21:-1])
     atr14 = average_true_range(highs, lows, closes)
+    compression = pre_breakout_metrics(
+        highs,
+        lows,
+        closes,
+        quote_volumes,
+        atr14=atr14,
+    )
     breakout_pct = (closes[-1] / prior_high_20 - 1.0) * 100.0
     breakout_volume_baseline = statistics.median(quote_volumes[-42:-2])
     breakout_volume_ratio = (
@@ -498,7 +736,9 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
         "alpha_raw": alpha_raw,
         "trend_raw": trend_raw,
         "volume_confirmation_raw": volume_confirmation_raw,
+        **shadow_cvd,
         "beta_to_btc": beta,
+        "_return_series_4h": recent_return_series(bars),
         "return_24h_pct": pct_from_log(returns[6]),
         "return_3d_pct": pct_from_log(returns[18]),
         "return_7d_pct": pct_from_log(returns[42]),
@@ -521,6 +761,7 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
         "atr14": atr14,
         "atr14_pct": atr14 / closes[-1] * 100.0,
         "prior_high_20": prior_high_20,
+        **compression,
         "alpha_positive": alpha_raw > 0,
         "trend_positive": trend_raw > 0,
         "above_ema20": closes[-1] > ema20_values[-1],
@@ -589,16 +830,36 @@ def build_ranking(
         previous_state=previous_regime_state,
     )
 
-    alpha_z = robust_z([row["alpha_raw"] for row in raw_rows])
-    trend_z = robust_z([row["trend_raw"] for row in raw_rows])
-    volume_z = robust_z([row["volume_confirmation_raw"] for row in raw_rows])
-    for row, az, tz, vz in zip(raw_rows, alpha_z, trend_z, volume_z):
+    alpha_values = [row["alpha_raw"] for row in raw_rows]
+    trend_values = [row["trend_raw"] for row in raw_rows]
+    volume_values = [row["volume_confirmation_raw"] for row in raw_rows]
+    shadow_cvd_values = [row["shadow_cvd_raw"] for row in raw_rows]
+    alpha_z = robust_z(alpha_values)
+    trend_z = robust_z(trend_values)
+    volume_z = robust_z(volume_values)
+    alpha_tail = robust_z(alpha_values, clip=None)
+    trend_tail = robust_z(trend_values, clip=None)
+    volume_tail = robust_z(volume_values, clip=None)
+    shadow_cvd_z = robust_z(shadow_cvd_values)
+    for row, az, tz, vz, at, tt, vt, cvdz in zip(
+        raw_rows, alpha_z, trend_z, volume_z, alpha_tail, trend_tail, volume_tail,
+        shadow_cvd_z,
+    ):
         row["alpha_z"] = az
         row["trend_z"] = tz
         row["volume_confirmation_z"] = vz
+        row["shadow_cvd_score"] = cvdz
         row["strength_score"] = 0.50 * az + 0.35 * tz + 0.15 * vz
+        row["strength_tiebreak_score"] = 0.50 * at + 0.35 * tt + 0.15 * vt
 
-    raw_rows.sort(key=lambda row: (-row["strength_score"], row["symbol"]))
+    raw_rows.sort(
+        key=lambda row: (
+            -row["strength_score"],
+            -row["strength_tiebreak_score"],
+            row["symbol"],
+        )
+    )
+    assign_correlation_clusters(raw_rows)
     count = len(raw_rows)
     output_rows = []
     for index, row in enumerate(raw_rows, start=1):
@@ -674,6 +935,8 @@ def build_ranking(
             and liquidity["all"]
             and not extreme_positive_funding
             and not short_squeeze_risk
+            and spread_bps is not None
+            and premium_bps is not None
             and spread_bps <= 20.0
             and premium_bps <= 100.0
             and adl_risk != "HIGH"
@@ -693,13 +956,29 @@ def build_ranking(
             "symbol": row["symbol"],
             "base_asset": source.get("base_asset", ""),
             "strength_score": format_number(row["strength_score"], 4),
+            "strength_tiebreak_score": format_number(
+                row["strength_tiebreak_score"], 6
+            ),
             "alpha_z": format_number(row["alpha_z"], 4),
             "trend_z": format_number(row["trend_z"], 4),
             "volume_confirmation_z": format_number(row["volume_confirmation_z"], 4),
+            "shadow_cvd_score": format_number(row["shadow_cvd_score"], 4),
             "alpha_raw_pct": format_number(pct_from_log(row["alpha_raw"]), 4),
             "trend_raw_pct": format_number(pct_from_log(row["trend_raw"]), 4),
             "volume_confirmation_raw": format_number(row["volume_confirmation_raw"], 6),
+            "shadow_cvd_raw": format_number(row["shadow_cvd_raw"], 6),
+            "net_cvd_24h_base": format_number(row["net_cvd_24h_base"], 8),
+            "taker_buy_base_volume_24h": format_number(
+                row["taker_buy_base_volume_24h"], 8
+            ),
+            "taker_ratio_24h": format_number(row["taker_ratio_24h"], 6),
             "beta_to_btc": format_number(row["beta_to_btc"], 4),
+            "correlation_cluster": row["correlation_cluster"],
+            "max_peer_correlation": (
+                None
+                if row["max_peer_correlation"] is None
+                else format_number(row["max_peer_correlation"], 4)
+            ),
             "return_24h_pct": format_number(row["return_24h_pct"], 4),
             "return_3d_pct": format_number(row["return_3d_pct"], 4),
             "return_7d_pct": format_number(row["return_7d_pct"], 4),
@@ -721,6 +1000,12 @@ def build_ranking(
             "atr14": format_number(row["atr14"], 10),
             "atr14_pct": format_number(row["atr14_pct"], 4),
             "prior_high_20": format_number(row["prior_high_20"], 10),
+            "vcp_contraction_ratio": format_number(row["vcp_contraction_ratio"], 6),
+            "volume_dryup_ratio": format_number(row["volume_dryup_ratio"], 6),
+            "ma_spread_pct": format_number(row["ma_spread_pct"], 6),
+            "pivot_distance_atr": format_number(row["pivot_distance_atr"], 6),
+            "support_20": format_number(row["support_20"], 10),
+            "shakeout": row["shakeout"],
             "alpha_positive": row["alpha_positive"],
             "trend_positive": row["trend_positive"],
             "above_ema20": row["above_ema20"],
@@ -758,15 +1043,39 @@ def build_ranking(
             "execution_reasons": "等待第二階段合約資料",
             "execution_ready": False,
             "crowding_multiplier": None,
+            "oi_quadrant_4h": None,
+            "oi_quadrant_24h": None,
+            "oi_multiplier": None,
+            "oi_stop_distance_multiplier": None,
+            "oi_trade_allowed": None,
+            "price_change_4h_pct": None,
+            "price_change_24h_pct": None,
+            "oi_change_4h_pct": None,
+            "oi_change_24h_pct": None,
+            "open_quote_time_utc": None,
+            "open_spot_bid": None,
+            "open_spot_ask": None,
+            "open_futures_bid": None,
+            "open_futures_ask": None,
+            "simulated_entry_price": None,
+            "entry_slippage_bps": None,
+            "exit_slippage_bps": None,
+            "entry_slippage_source": None,
+            "execution_model_version": None,
             "final_risk_multiplier": None,
             "entry_zone_low": None,
             "entry_zone_high": None,
             "initial_stop": None,
             "trend_invalidation": None,
             "stop_distance_pct": None,
+            "stop_distance_multiplier": None,
             "risk_budget_usdt": None,
+            "pre_portfolio_notional_usdt": None,
             "recommended_notional_usdt": None,
             "recommended_quantity": None,
+            "portfolio_adjustment_multiplier": None,
+            "estimated_loss_at_stop_usdt": None,
+            "portfolio_constraint_reasons": "",
             "quality_long_pick": False,
             "quality_long_rank": None,
             "recommendation_reason": "",
@@ -789,12 +1098,14 @@ def build_ranking(
     for quality_rank, row in enumerate(quality_picks, start=1):
         row["quality_long_pick"] = True
         row["quality_long_rank"] = quality_rank
+        last_funding_bps = finite_number(row["last_funding_rate_bps"])
+        funding_24h_bps = finite_number(row["funding_24h_cost_bps"])
         funding_text = (
             "資金費率資料缺值"
-            if finite_number(row["last_funding_rate_bps"]) is None
+            if last_funding_bps is None or funding_24h_bps is None
             else (
-                f"單次資金費率 {finite_number(row['last_funding_rate_bps']) / 100:.4f}%、"
-                f"24H估算 {finite_number(row['funding_24h_cost_bps']) / 100:.4f}%"
+                f"單次資金費率 {last_funding_bps / 100:.4f}%、"
+                f"24H估算 {funding_24h_bps / 100:.4f}%"
             )
         )
         regime_text = (
@@ -834,10 +1145,19 @@ def build_ranking(
             "trend_weight": 0.35,
             "spot_volume_confirmation_weight": 0.15,
             "cross_section_normalization": "median / (1.4826 * MAD), clipped to [-4, 4]",
+            "tie_break": "when clipped strength scores are equal, use the same weighted robust z-scores without clipping; symbol is only the final deterministic fallback",
             "alpha": "weighted 1d/3d/7d/30d log return minus beta * BTC log return; weights 10%/20%/30%/40%",
             "beta": "OLS on up to 360 aligned 4h log returns; minimum 120",
             "trend": "40% close-vs-EMA20 + 35% EMA20-vs-EMA50 + 25% 20-bar log-price slope * R-squared",
             "volume_confirmation": "24h log return * log1p(recent-24h average quote-volume / prior-7d median 4h quote-volume)",
+            "shadow_cvd": (
+                "24h normalized Spot Taker base-volume delta, robust Z-score; "
+                "recorded for research only and excluded from strength_score"
+            ),
+            "correlation_groups": (
+                f"Top {CORRELATION_CLUSTER_UNIVERSE} use {CORRELATION_LOOKBACK_BARS} "
+                f"closed 4h returns; complete-link threshold {CORRELATION_CLUSTER_THRESHOLD:.2f}"
+            ),
         },
         "absolute_gate": "alpha_raw > 0, trend_raw > 0, close > EMA20",
         "market_regime": {
@@ -865,6 +1185,7 @@ def build_ranking(
             "setup_priority": ["volume_breakout", "healthy_pullback", "trend_continuation"],
             "pipeline_finalization": "preliminary candidates are re-filtered after OI, basis, funding and target-notional depth enrichment",
             "strength_score_unchanged": True,
+            "shadow_cvd_affects_strength_score": False,
         },
         "data_quality": {
             "minimum_ranking_coverage_ratio": MIN_RANKING_COVERAGE,

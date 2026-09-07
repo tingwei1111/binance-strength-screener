@@ -1,0 +1,2 @@
+APScheduler>=3.10,<4
+certifi>=2024.2.2

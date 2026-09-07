@@ -20,6 +20,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+from execution_model import model_long_entry, model_long_exit
+from oi_price_analyzer import (
+    aligned_price_changes,
+    analyze_oi_price,
+    combined_contract_multiplier,
+)
 from pipeline_utils import atomic_write_csv, atomic_write_json
 
 
@@ -43,8 +49,16 @@ CSV_FIELDS = [
     "open_interest_value_usdt",
     "oi_change_4h_pct",
     "oi_change_24h_pct",
+    "price_change_4h_pct",
+    "price_change_24h_pct",
+    "oi_quadrant_4h",
+    "oi_quadrant_24h",
+    "oi_multiplier",
+    "oi_stop_distance_multiplier",
+    "oi_trade_allowed",
     "basis_rate_bps",
     "annualized_basis_rate_pct",
+    "basis_source",
     "funding_24h_bps",
     "last_funding_rate_bps",
     "mark_price",
@@ -52,6 +66,16 @@ CSV_FIELDS = [
     "premium_bps",
     "best_bid",
     "best_ask",
+    "open_quote_time_utc",
+    "open_spot_bid",
+    "open_spot_ask",
+    "open_futures_bid",
+    "open_futures_ask",
+    "simulated_entry_price",
+    "entry_slippage_bps",
+    "exit_slippage_bps",
+    "entry_slippage_source",
+    "execution_model_version",
     "spread_bps",
     "bid_depth_10bps_usdt",
     "ask_depth_10bps_usdt",
@@ -62,11 +86,14 @@ CSV_FIELDS = [
     "sell_slippage_bps",
     "target_depth_sufficient",
     "adl_risk",
+    "base_crowding_state",
+    "base_crowding_multiplier",
     "crowding_state",
     "crowding_multiplier",
     "crowding_reasons",
     "data_complete",
     "data_errors",
+    "data_warnings",
 ]
 
 
@@ -95,8 +122,15 @@ def rounded(value: float | None, digits: int = 8) -> float | None:
 def require_object_rows(payload: Any, *, endpoint: str) -> list[dict[str, Any]]:
     """Validate an endpoint that must return a JSON array of objects."""
     if not isinstance(payload, list):
+        api_detail = ""
+        if isinstance(payload, dict):
+            code = payload.get("code")
+            message = payload.get("msg")
+            if code is not None or message is not None:
+                api_detail = f" (code={code}, message={message})"
         raise ValueError(
             f"{endpoint} expected an array, received {type(payload).__name__}"
+            f"{api_detail}"
         )
     invalid_index = next(
         (index for index, item in enumerate(payload) if not isinstance(item, dict)),
@@ -123,6 +157,7 @@ def fetch_json(
     url: str,
     *,
     attempts: int = 4,
+    timeout_seconds: int = 45,
     validator: Callable[[Any], Any] | None = None,
 ) -> Any:
     """Fetch public Binance JSON using curl and bounded exponential backoff."""
@@ -133,9 +168,9 @@ def fetch_json(
         "--show-error",
         "--location",
         "--connect-timeout",
-        "10",
+        str(min(10, timeout_seconds)),
         "--max-time",
-        "45",
+        str(timeout_seconds),
         "--header",
         "Accept: application/json",
         "--header",
@@ -326,6 +361,24 @@ def _estimated_slippage_bps(
     return max(0.0, cost * 10_000.0)
 
 
+def clean_depth_levels(levels: Any, *, limit: int = 5) -> list[list[float]]:
+    """Project raw Binance depth levels to bounded numeric JSON pairs."""
+    if not isinstance(levels, list):
+        return []
+    output: list[list[float]] = []
+    for level in levels:
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        price = finite_float(level[0])
+        quantity = finite_float(level[1])
+        if price is None or quantity is None or price <= 0 or quantity <= 0:
+            continue
+        output.append([price, quantity])
+        if len(output) >= limit:
+            break
+    return output
+
+
 def compute_depth_metrics(
     payload: dict[str, Any], target_notional_usdt: float
 ) -> dict[str, float | bool | None]:
@@ -380,6 +433,44 @@ def fetch_oi_history(symbol: str, *, limit: int = HISTORY_LIMIT) -> list[dict[st
         ),
     )
     return normalize_oi_history(payload)
+
+
+def normalize_futures_price_history(
+    payload: list[list[Any]], *, observed_ms: int
+) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    for item in payload:
+        if len(item) < 7:
+            continue
+        close_time = int(item[6])
+        if close_time >= observed_ms:
+            continue
+        output.append(
+            {
+                "open_time": int(item[0]),
+                "close_time": close_time,
+                "close": float(item[4]),
+            }
+        )
+    return sorted(output, key=lambda row: int(row["close_time"]))
+
+
+def fetch_futures_price_history(
+    symbol: str, *, observed_ms: int, limit: int = HISTORY_LIMIT
+) -> list[dict[str, Any]]:
+    payload = fetch_json(
+        futures_url(
+            "/fapi/v1/klines",
+            symbol=symbol,
+            interval=HISTORY_PERIOD,
+            endTime=observed_ms,
+            limit=limit,
+        ),
+        validator=lambda value: value
+        if isinstance(value, list)
+        else (_ for _ in ()).throw(ValueError("futures klines expected an array")),
+    )
+    return normalize_futures_price_history(payload, observed_ms=observed_ms)
 
 
 def fetch_basis_history(symbol: str, *, limit: int = HISTORY_LIMIT) -> list[dict[str, Any]]:
@@ -438,7 +529,7 @@ def preliminary_crowding_state(row: dict[str, Any]) -> dict[str, Any]:
     if basis_bps is not None and abs(basis_bps) > 50.0:
         caution.append("ABS_BASIS_GT_50BPS")
     oi_24h = number("oi_change_24h_pct")
-    price_24h = number("return_24h_pct")
+    price_24h = number("price_change_24h_pct")
     if oi_24h is not None and price_24h is not None and oi_24h > 25.0 and abs(price_24h) > 8.0:
         caution.append("OI_AND_PRICE_ACCELERATION")
     slippages = [number("buy_slippage_bps"), number("sell_slippage_bps")]
@@ -457,6 +548,7 @@ def preliminary_crowding_state(row: dict[str, Any]) -> dict[str, Any]:
 def enrich_symbol(
     rank_row: dict[str, Any],
     universe_row: dict[str, Any],
+    open_quote: dict[str, Any],
     *,
     observed_at: datetime,
     target_notional_usdt: float,
@@ -467,11 +559,18 @@ def enrich_symbol(
     errors: dict[str, str] = {}
 
     oi_history: list[dict[str, Any]] = []
+    futures_price_history: list[dict[str, Any]] = []
     basis_history: list[dict[str, Any]] = []
     funding_history: list[dict[str, Any]] = []
     depth: dict[str, Any] = {}
+    depth_observed_utc = None
+    entry_15m_confirmed = False
     for name, loader in (
         ("oi", lambda: fetch_oi_history(symbol)),
+        (
+            "futures_price",
+            lambda: fetch_futures_price_history(symbol, observed_ms=observed_ms),
+        ),
         ("basis", lambda: fetch_basis_history(symbol)),
         (
             "funding",
@@ -491,24 +590,93 @@ def enrich_symbol(
             result = loader()
             if name == "oi":
                 oi_history = result
+            elif name == "futures_price":
+                futures_price_history = result
             elif name == "basis":
                 basis_history = result
             elif name == "funding":
                 funding_history = result
             else:
                 depth = result
+                depth_observed_utc = datetime.now(timezone.utc).isoformat()
         except Exception as exc:  # One unavailable endpoint must not discard the report.
             errors[name] = str(exc)
 
+    try:
+        bars = fetch_json(futures_url("/fapi/v1/klines", symbol=symbol, interval="15m", limit=5))
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        closed = [bar for bar in bars if int(bar[6]) < now_ms]
+        if len(closed) >= 2:
+            previous, latest = closed[-2:]
+            # Closed candle: higher low and close above the preceding high.
+            entry_15m_confirmed = (
+                now_ms - int(latest[6]) <= 900000
+                and float(latest[3]) > float(previous[3])
+                and float(latest[4]) > float(previous[2])
+            )
+    except Exception:
+        errors["entry_15m"] = "confirmation unavailable"
     oi_metrics = compute_oi_metrics(oi_history)
+    price_metrics = aligned_price_changes(oi_history, futures_price_history)
+    oi_price = analyze_oi_price(
+        price_change_4h_pct=price_metrics["price_change_4h_pct"],
+        price_change_24h_pct=price_metrics["price_change_24h_pct"],
+        oi_change_4h_pct=oi_metrics["oi_change_4h_pct"],
+        oi_change_24h_pct=oi_metrics["oi_change_24h_pct"],
+        healthy_pullback=bool(rank_row.get("healthy_pullback")),
+    )
     basis_metrics = compute_basis_metrics(basis_history)
+    mark_price = finite_float(universe_row.get("mark_price"))
+    index_price = finite_float(universe_row.get("index_price"))
+    live_basis_bps = None
+    if mark_price is not None and index_price is not None and index_price != 0.0:
+        live_basis_bps = (mark_price / index_price - 1.0) * 10_000.0
+    basis_source = "basis_history"
+    warnings: dict[str, str] = {}
+    if basis_metrics.get("basis_rate_bps") is None and live_basis_bps is not None:
+        # The historical basis endpoint occasionally returns a successful HTTP
+        # response containing a rate-limit object.  Current mark/index prices are
+        # captured in the same run and provide an auditable, conservative fallback.
+        basis_metrics["basis_rate_bps"] = live_basis_bps
+        basis_source = "mark_index_snapshot"
+        if "basis" in errors:
+            warnings["basis"] = errors.pop("basis")
     funding_metrics = compute_funding_metrics(funding_history, observed_at=observed_at)
     depth_metrics = compute_depth_metrics(depth, target_notional_usdt)
+    raw_spot_open = open_quote.get("spot")
+    raw_futures_open = open_quote.get("futures")
+    spot_open: dict[str, Any] = raw_spot_open if isinstance(raw_spot_open, dict) else {}
+    futures_open: dict[str, Any] = (
+        raw_futures_open if isinstance(raw_futures_open, dict) else {}
+    )
+    open_futures_ask = finite_float(futures_open.get("ask"))
+    open_futures_bid = finite_float(futures_open.get("bid"))
+    entry_fill = None
+    exit_fill = None
+    if open_futures_ask is not None:
+        entry_fill = model_long_entry(
+            ask1=open_futures_ask,
+            depth_payload=depth,
+            requested_notional=target_notional_usdt,
+            strength_rank=int(rank_row.get("strength_rank") or 999999),
+        )
+    if open_futures_bid is not None:
+        exit_fill = model_long_exit(
+            bid1=open_futures_bid,
+            depth_payload=depth,
+            requested_notional=target_notional_usdt,
+            strength_rank=int(rank_row.get("strength_rank") or 999999),
+        )
     data_complete = bool(
         oi_history
-        and basis_history
+        and futures_price_history
+        and basis_metrics.get("basis_rate_bps") is not None
         and funding_history
         and depth
+        and spot_open
+        and futures_open
+        and entry_fill is not None
+        and exit_fill is not None
         and depth_metrics.get("target_depth_sufficient") is not None
         and not errors
     )
@@ -518,27 +686,63 @@ def enrich_symbol(
         "signal_bar_close_utc": rank_row.get("signal_bar_close_utc"),
         "observed_utc": observed_at.isoformat().replace("+00:00", "Z"),
         **oi_metrics,
+        **price_metrics,
+        "oi_quadrant_4h": oi_price["oi_price_4h"]["quadrant"],
+        "oi_quadrant_24h": oi_price["oi_price_24h"]["quadrant"],
+        "oi_multiplier": oi_price["oi_multiplier"],
+        "oi_stop_distance_multiplier": oi_price["oi_stop_distance_multiplier"],
+        "oi_trade_allowed": oi_price["oi_trade_allowed"],
+        "oi_reasons": oi_price["oi_reasons"],
         **basis_metrics,
         **funding_metrics,
-        "mark_price": finite_float(universe_row.get("mark_price")),
-        "index_price": finite_float(universe_row.get("index_price")),
+        "basis_source": basis_source,
+        "mark_price": mark_price,
+        "index_price": index_price,
         "premium_bps": finite_float(rank_row.get("mark_index_premium_bps")),
         **depth_metrics,
+        "depth_top5_bids": clean_depth_levels(depth.get("bids")),
+        "depth_observed_utc": depth_observed_utc,
+        "entry_15m_confirmed": entry_15m_confirmed,
+        "depth_top5_asks": clean_depth_levels(depth.get("asks")),
+        "open_quote_time_utc": open_quote.get("captured_utc"),
+        "open_spot_bid": finite_float(spot_open.get("bid")),
+        "open_spot_ask": finite_float(spot_open.get("ask")),
+        "open_futures_bid": open_futures_bid,
+        "open_futures_ask": open_futures_ask,
+        "simulated_entry_price": entry_fill.fill_price if entry_fill else None,
+        "entry_slippage_bps": entry_fill.slippage_bps if entry_fill else None,
+        "exit_slippage_bps": exit_fill.slippage_bps if exit_fill else None,
+        "entry_slippage_source": entry_fill.source if entry_fill else "unavailable",
+        "execution_model_version": entry_fill.model_version if entry_fill else None,
         "target_notional_usdt": target_notional_usdt,
         "adl_risk": str(rank_row.get("adl_risk") or "").upper(),
         "return_24h_pct": finite_float(rank_row.get("return_24h_pct")),
         "data_complete": data_complete,
         "data_errors": errors,
+        "data_warnings": warnings,
         "open_interest_history": oi_history,
         "basis_history": basis_history,
         "funding_history": funding_history,
     }
     crowding = preliminary_crowding_state(row)
+    base_multiplier = float(crowding["multiplier"])
+    combined_multiplier = combined_contract_multiplier(
+        base_multiplier, float(oi_price["oi_multiplier"])
+    )
+    combined_reasons = list(crowding["reasons"]) + list(oi_price["oi_reasons"])
+    if combined_multiplier <= 0:
+        combined_state = "blocked"
+    elif combined_multiplier < 1.0:
+        combined_state = "caution"
+    else:
+        combined_state = "normal"
     row.update(
         {
-            "crowding_state": crowding["state"],
-            "crowding_multiplier": crowding["multiplier"],
-            "crowding_reasons": crowding["reasons"],
+            "base_crowding_state": crowding["state"],
+            "base_crowding_multiplier": base_multiplier,
+            "crowding_state": combined_state,
+            "crowding_multiplier": combined_multiplier,
+            "crowding_reasons": combined_reasons,
         }
     )
     return row
@@ -547,15 +751,31 @@ def enrich_symbol(
 def collect_enrichment(
     ranking_path: Path,
     universe_path: Path,
+    open_snapshot_path: Path,
     *,
     workers: int,
     target_notional_usdt: float,
 ) -> dict[str, Any]:
     ranking_payload = json.loads(ranking_path.read_text(encoding="utf-8"))
     universe_payload = json.loads(universe_path.read_text(encoding="utf-8"))
+    open_snapshot_payload = json.loads(
+        open_snapshot_path.read_text(encoding="utf-8")
+    )
     rank_rows = ranking_payload.get("ranking", [])[:50]
     universe_by_symbol = {
         str(row["symbol"]): row for row in universe_payload.get("symbols", [])
+    }
+    snapshot_metadata = open_snapshot_payload.get("metadata", {})
+    if snapshot_metadata.get("execution_id") != ranking_payload["metadata"].get(
+        "execution_id"
+    ):
+        raise ValueError("opening book snapshot and ranking execution ids are not aligned")
+    open_quote_by_symbol = {
+        str(row["symbol"]): {
+            **row,
+            "captured_utc": snapshot_metadata.get("captured_utc"),
+        }
+        for row in open_snapshot_payload.get("symbols", [])
     }
     if not rank_rows:
         raise ValueError("ranking contains no Top 50 rows")
@@ -568,6 +788,7 @@ def collect_enrichment(
                 enrich_symbol,
                 rank_row,
                 universe_by_symbol.get(str(rank_row["symbol"]), {}),
+                open_quote_by_symbol.get(str(rank_row["symbol"]), {}),
                 observed_at=observed_at,
                 target_notional_usdt=target_notional_usdt,
             ): str(rank_row["symbol"])
@@ -613,6 +834,8 @@ def collect_enrichment(
             "complete_symbols": complete,
             "coverage_ratio": complete / len(rank_rows),
             "target_notional_usdt": target_notional_usdt,
+            "open_snapshot": open_snapshot_path.name,
+            "open_snapshot_captured_utc": snapshot_metadata.get("captured_utc"),
             "history_period": HISTORY_PERIOD,
             "history_limit": HISTORY_LIMIT,
             "history_storage": (
@@ -625,6 +848,7 @@ def collect_enrichment(
                 "basis_history": f"{FUTURES_BASE}/futures/data/basis",
                 "funding_history": f"{FUTURES_BASE}/fapi/v1/fundingRate",
                 "order_book": f"{FUTURES_BASE}/fapi/v1/depth",
+                "open_book_snapshot": "spot and futures bookTicker captured as the first pipeline step",
             },
         },
         "symbols": rows,
@@ -688,6 +912,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--universe", type=Path, default=Path("data/binance_universe.json")
     )
+    parser.add_argument(
+        "--open-snapshot",
+        type=Path,
+        default=Path("data/binance_open_book_snapshot.json"),
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("data"))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
@@ -704,6 +933,8 @@ def main() -> int:
         raise SystemExit(f"ranking not found: {args.ranking}")
     if not args.universe.exists():
         raise SystemExit(f"universe not found: {args.universe}")
+    if not args.open_snapshot.exists():
+        raise SystemExit(f"opening book snapshot not found: {args.open_snapshot}")
     if not 1 <= args.workers <= 8:
         raise SystemExit("--workers must be between 1 and 8")
     if args.target_notional_usdt <= 0:
@@ -711,6 +942,7 @@ def main() -> int:
     payload = collect_enrichment(
         args.ranking,
         args.universe,
+        args.open_snapshot,
         workers=args.workers,
         target_notional_usdt=args.target_notional_usdt,
     )

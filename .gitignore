@@ -3,10 +3,12 @@ __pycache__/
 .DS_Store
 .env
 .env.*
+!.env.example
 *.log
 *.sqlite
 *.sqlite3
 *.sqlite3-*
 .telegram_config.json
 data/
+.venv/
 strength_analysis.json

@@ -75,7 +75,7 @@ def main() -> int:
         chat = select_chat(client.get_updates())
         write_config(args.config, token, chat, bot)
         print(f"設定已儲存：{args.config}（權限 600）")
-        client.send_html(chat["id"], "✅ <b>Binance 強勢排名 Bot 設定完成</b>\n之後將於每日 08:05 發送 Top 50。")
+        client.send_html(chat["id"], "✅ <b>Binance 強勢排名 Bot 設定完成</b>\n之後將於每日 08:00:05 啟動 Top 50 流程。")
         print("Telegram 測試訊息已送出。")
         return 0
     except (TelegramError, OSError, json.JSONDecodeError) as exc:

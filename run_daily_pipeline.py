@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run, validate, publish, and deliver one complete daily Binance report."""
+"""Run, validate, publish, and deliver one complete 4H Binance report."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from healthcheck import PingState, ping_healthcheck
+from pending_execution import PENDING_STATE_FILE
 from pipeline_utils import (
     DATA_SCHEMA_VERSION,
     PipelineBusyError,
@@ -31,6 +33,7 @@ DEFAULT_OUTPUT_DIR = PROJECT_DIR / "data"
 DEFAULT_CONFIG = PROJECT_DIR / ".telegram_config.json"
 
 PUBLISHED_FILES = (
+    "binance_open_book_snapshot.json",
     "binance_universe.csv",
     "binance_universe.json",
     "binance_watchlist.txt",
@@ -45,11 +48,16 @@ PUBLISHED_FILES = (
     "binance_quality_long_picks.csv",
     "binance_quality_long_picks.json",
     "tradingview_quality_long_picks.txt",
+    "binance_pre_breakout_watchlist.csv",
+    "binance_pre_breakout_watchlist.json",
+    "tradingview_pre_breakout_top5.txt",
+    PENDING_STATE_FILE,
     "binance_derivatives_top50.csv",
     "binance_derivatives_top50.json",
 )
 
 DERIVATIVE_HISTORY_FILE = "binance_derivatives_history.json"
+CURRENT_COMMIT_FILE = "data_commit.json"
 
 UNIVERSE_NUMERIC_FIELDS = {
     "joint_history_days",
@@ -80,13 +88,20 @@ RANKING_NUMERIC_FIELDS = {
     "strength_rank",
     "strength_percentile",
     "strength_score",
+    "strength_tiebreak_score",
     "alpha_z",
     "trend_z",
     "volume_confirmation_z",
+    "shadow_cvd_score",
     "alpha_raw_pct",
     "trend_raw_pct",
     "volume_confirmation_raw",
+    "shadow_cvd_raw",
+    "net_cvd_24h_base",
+    "taker_buy_base_volume_24h",
+    "taker_ratio_24h",
     "beta_to_btc",
+    "max_peer_correlation",
     "return_24h_pct",
     "return_3d_pct",
     "return_7d_pct",
@@ -105,6 +120,11 @@ RANKING_NUMERIC_FIELDS = {
     "atr14",
     "atr14_pct",
     "prior_high_20",
+    "vcp_contraction_ratio",
+    "volume_dryup_ratio",
+    "ma_spread_pct",
+    "pivot_distance_atr",
+    "support_20",
     "regime_multiplier",
     "spot_quote_volume_24h_usdt",
     "futures_quote_volume_24h_usdt",
@@ -116,15 +136,40 @@ RANKING_NUMERIC_FIELDS = {
     "futures_tick_size",
     "futures_step_size",
     "crowding_multiplier",
+    "oi_multiplier",
+    "oi_stop_distance_multiplier",
+    "price_change_4h_pct",
+    "price_change_24h_pct",
+    "oi_change_4h_pct",
+    "oi_change_24h_pct",
+    "open_spot_bid",
+    "open_spot_ask",
+    "open_futures_bid",
+    "open_futures_ask",
+    "simulated_entry_price",
+    "entry_slippage_bps",
+    "exit_slippage_bps",
     "final_risk_multiplier",
     "entry_zone_low",
     "entry_zone_high",
     "initial_stop",
     "trend_invalidation",
     "stop_distance_pct",
+    "stop_distance_multiplier",
+    "reference_risk_budget_usdt",
+    "effective_risk_budget_usdt",
+    "assumed_leverage",
+    "maintenance_margin_rate",
+    "taker_fee_rate",
+    "estimated_liquidation_price",
+    "stop_to_liquidation_buffer_pct",
+    "minimum_liquidation_buffer_pct",
     "risk_budget_usdt",
+    "pre_portfolio_notional_usdt",
     "recommended_notional_usdt",
     "recommended_quantity",
+    "portfolio_adjustment_multiplier",
+    "estimated_loss_at_stop_usdt",
     "quality_long_rank",
 }
 
@@ -286,6 +331,11 @@ def validate_pipeline_outputs(
         raise PipelineError("ranking version metadata is incomplete")
     if int(versions["data_schema_version"]) != DATA_SCHEMA_VERSION:
         raise PipelineError("ranking data schema version is unsupported")
+    open_snapshot = json.loads(
+        (output_dir / "binance_open_book_snapshot.json").read_text(encoding="utf-8")
+    )
+    if open_snapshot.get("metadata", {}).get("execution_id") != execution_id:
+        raise PipelineError("opening book snapshot execution id is misaligned")
     validate_numeric_fields(rows, RANKING_NUMERIC_FIELDS, label="ranking JSON")
     requested = int(metadata.get("requested_symbols") or 0)
     ranked = int(metadata.get("ranked_symbols") or 0)
@@ -301,6 +351,8 @@ def validate_pipeline_outputs(
     signal_times = {row.get("signal_bar_close_utc") for row in rows}
     if signal_times != {metadata.get("signal_bar_close_utc")}:
         raise PipelineError("signal_bar_close_utc is not aligned across the ranking")
+    if any(not row.get("correlation_cluster") for row in rows[:50]):
+        raise PipelineError("Top 50 correlation clusters are incomplete")
 
     generated = parse_utc(str(metadata["generated_utc"]))
     universe_snapshot = parse_utc(str(metadata["source_universe_snapshot_utc"]))
@@ -332,6 +384,75 @@ def validate_pipeline_outputs(
         raise PipelineError("quality-pick count does not match ranking metadata")
     if any(int(row["strength_rank"]) > 50 for row in quality_picks):
         raise PipelineError("a quality pick falls outside the Top 50")
+
+    pre_breakout_payload = json.loads(
+        (output_dir / "binance_pre_breakout_watchlist.json").read_text(encoding="utf-8")
+    )
+    pre_breakout_metadata = pre_breakout_payload.get("metadata", {})
+    pre_breakout_rows = pre_breakout_payload.get("watchlist", [])
+    if pre_breakout_metadata.get("execution_id") != execution_id:
+        raise PipelineError("pre-breakout watchlist execution id is misaligned")
+    if pre_breakout_metadata.get("signal_bar_close_utc") != metadata.get(
+        "signal_bar_close_utc"
+    ):
+        raise PipelineError("pre-breakout watchlist signal bar is misaligned")
+    if int(pre_breakout_metadata.get("selected_count") or 0) != len(pre_breakout_rows):
+        raise PipelineError("pre-breakout selected count is inconsistent")
+    if len(pre_breakout_rows) > 5:
+        raise PipelineError("pre-breakout watchlist exceeds Top 5")
+    validate_numeric_fields(
+        pre_breakout_rows,
+        {
+            "pre_breakout_rank",
+            "strength_rank",
+            "pre_breakout_score",
+            "vcp_score",
+            "volume_dryup_score",
+            "ma_squeeze_score",
+            "relative_strength_score",
+            "pivot_proximity_score",
+            "vcp_contraction_ratio",
+            "volume_dryup_ratio",
+            "ma_spread_pct",
+            "pivot_distance_atr",
+            "close",
+            "prior_high_20",
+            "atr14",
+            "ema20",
+            "ema50",
+            "support_20",
+            "entry_trigger",
+            "entry_zone_low",
+            "entry_zone_high",
+            "initial_stop",
+            "trend_invalidation",
+            "risk_distance_pct",
+            "two_r_reference",
+            "strength_score",
+            "alpha_raw_pct",
+            "return_24h_pct",
+            "atr14_pct",
+            "crowding_multiplier",
+        },
+        label="pre-breakout JSON",
+    )
+    if [int(row.get("pre_breakout_rank") or 0) for row in pre_breakout_rows] != list(
+        range(1, len(pre_breakout_rows) + 1)
+    ):
+        raise PipelineError("pre-breakout ranks are not continuous")
+    invalid_pre_breakout = [
+        str(row.get("symbol"))
+        for row in pre_breakout_rows
+        if int(row.get("strength_rank") or 999999) > 50
+        or row.get("status") not in {"WATCH", "TRIGGERED_4H"}
+        or not str(row.get("entry_trigger") or "").strip()
+        or not str(row.get("initial_stop") or "").strip()
+    ]
+    if invalid_pre_breakout:
+        raise PipelineError(
+            "pre-breakout watchlist contains invalid rows: "
+            + ", ".join(invalid_pre_breakout[:8])
+        )
     required_execution_fields = (
         "execution_state",
         "crowding_multiplier",
@@ -342,8 +463,28 @@ def validate_pipeline_outputs(
         "trend_invalidation",
         "stop_distance_pct",
         "risk_budget_usdt",
+        "pre_portfolio_notional_usdt",
         "recommended_notional_usdt",
         "recommended_quantity",
+        "portfolio_adjustment_multiplier",
+        "estimated_loss_at_stop_usdt",
+        "simulated_entry_price",
+        "entry_slippage_bps",
+        "entry_status",
+        "quote_depth_valid",
+        "execution_quote_time_utc",
+        "entry_slippage_source",
+        "execution_model_version",
+        "assumed_leverage",
+        "maintenance_margin_rate",
+        "taker_fee_rate",
+        "estimated_liquidation_price",
+        "stop_to_liquidation_buffer_pct",
+        "liquidation_safe",
+        "liquidation_model",
+        "oi_quadrant_4h",
+        "oi_quadrant_24h",
+        "oi_multiplier",
     )
     invalid_quality_picks = [
         row.get("symbol")
@@ -357,6 +498,79 @@ def validate_pipeline_outputs(
             "quality picks lack a complete second-stage execution plan: "
             + ", ".join(str(symbol) for symbol in invalid_quality_picks)
         )
+
+    pending_payload = json.loads(
+        (output_dir / PENDING_STATE_FILE).read_text(encoding="utf-8")
+    )
+    if int(pending_payload.get("schema_version") or 0) != 1:
+        raise PipelineError("pending execution schema version is unsupported")
+    if pending_payload.get("execution_id") != execution_id:
+        raise PipelineError("pending execution and ranking execution ids are misaligned")
+    if pending_payload.get("signal_bar_close_utc") != metadata.get("signal_bar_close_utc"):
+        raise PipelineError("pending execution signal bar is misaligned")
+    pending_rows = pending_payload.get("candidates", [])
+    if int(pending_payload.get("candidate_count") or 0) != len(pending_rows):
+        raise PipelineError("pending execution candidate count is inconsistent")
+    invalid_pending = [
+        str(row.get("symbol"))
+        for row in pending_rows
+        if row.get("status") != "PENDING"
+        or row.get("execution_ready") is True
+        or row.get("entry_status") not in {
+            "waiting_pullback",
+            "waiting_15m_confirmation",
+            "waiting_entry_zone",
+        }
+        or int(row.get("strength_rank") or 999999) > 50
+    ]
+    if invalid_pending:
+        raise PipelineError(
+            "pending execution contains invalid armed candidates: "
+            + ", ".join(invalid_pending[:8])
+        )
+
+    portfolio = metadata.get("portfolio_risk", {})
+    portfolio_cap = float(portfolio.get("portfolio_notional_cap_usdt") or 0.0)
+    beta_cap = float(portfolio.get("btc_beta_notional_cap_usdt") or 0.0)
+    single_weight_cap = float(portfolio.get("single_symbol_weight_cap") or 0.0)
+    cluster_weight_cap = float(
+        portfolio.get("correlation_cluster_weight_cap") or 0.0
+    )
+    if (
+        portfolio_cap <= 0
+        or beta_cap <= 0
+        or not 0 < single_weight_cap <= 1
+        or not 0 < cluster_weight_cap <= 1
+    ):
+        raise PipelineError("portfolio risk metadata is incomplete")
+    gross_notional = sum(
+        float(row["recommended_notional_usdt"]) for row in quality_picks
+    )
+    beta_notional = sum(
+        abs(float(row["beta_to_btc"])) * float(row["recommended_notional_usdt"])
+        for row in quality_picks
+    )
+    cluster_notionals: dict[str, float] = {}
+    for row in quality_picks:
+        cluster = str(row["correlation_cluster"])
+        cluster_notionals[cluster] = cluster_notionals.get(cluster, 0.0) + float(
+            row["recommended_notional_usdt"]
+        )
+        if float(row["recommended_notional_usdt"]) > portfolio_cap * single_weight_cap + 0.02:
+            raise PipelineError(f"{row['symbol']} exceeds the single-symbol cap")
+    if gross_notional > portfolio_cap + 0.02:
+        raise PipelineError("quality picks exceed the portfolio gross-notional cap")
+    if beta_notional > beta_cap + 0.10:
+        raise PipelineError("quality picks exceed the BTC-beta-notional cap")
+    if any(
+        notional > portfolio_cap * cluster_weight_cap + 0.02
+        for notional in cluster_notionals.values()
+    ):
+        raise PipelineError("quality picks exceed a correlation-cluster cap")
+    if abs(
+        gross_notional - float(portfolio.get("allocated_gross_notional_usdt") or 0.0)
+    ) > 0.02:
+        raise PipelineError("portfolio gross-notional metadata is inconsistent")
 
     with (output_dir / "binance_strength_ranking.csv").open(
         encoding="utf-8-sig", newline=""
@@ -447,6 +661,11 @@ def validate_pipeline_outputs(
         "ranked_symbols": ranked,
         "coverage_ratio": coverage,
         "quality_long_pick_count": len(quality_picks),
+        "pre_breakout_watchlist_count": len(pre_breakout_rows),
+        "pre_breakout_candidate_count": int(
+            pre_breakout_metadata.get("candidate_count") or 0
+        ),
+        "pending_execution_count": len(pending_rows),
         "derivative_enrichment_complete": complete_enrichment,
         "derivative_enrichment_requested": len(enrichment_rows),
         "derivative_enrichment_coverage_ratio": derivative_coverage,
@@ -455,10 +674,70 @@ def validate_pipeline_outputs(
     }
 
 
-def publish_outputs(staging_dir: Path, output_dir: Path) -> None:
+def publish_outputs(
+    staging_dir: Path,
+    output_dir: Path,
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Publish all current artifacts with rollback and a final commit marker.
+
+    Individual files are still replaced atomically, but a reader can now rely
+    on ``data_commit.json``: it is written only after every artifact has been
+    verified.  Any failure restores the previous complete set, preventing a
+    half-published report from becoming the next Telegram input.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
+    staged: dict[str, bytes] = {}
     for name in PUBLISHED_FILES:
-        atomic_write_bytes(output_dir / name, (staging_dir / name).read_bytes())
+        source = staging_dir / name
+        if not source.is_file():
+            raise PipelineError(f"staged output missing before publish: {name}")
+        staged[name] = source.read_bytes()
+
+    previous: dict[str, bytes | None] = {
+        name: (output_dir / name).read_bytes() if (output_dir / name).exists() else None
+        for name in PUBLISHED_FILES
+    }
+    commit_path = output_dir / CURRENT_COMMIT_FILE
+    previous_commit = commit_path.read_bytes() if commit_path.exists() else None
+    execution_id = str((metadata or {}).get("execution_id") or "")
+    if not execution_id:
+        raise PipelineError("cannot publish without an execution_id")
+    artifacts = {
+        name: {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        for name, payload in staged.items()
+    }
+    commit = {
+        "status": "committed",
+        "execution_id": execution_id,
+        "signal_bar_close_utc": (metadata or {}).get("signal_bar_close_utc"),
+        "committed_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "versions": (metadata or {}).get("versions", {}),
+        "artifacts": artifacts,
+    }
+    try:
+        for name, payload in staged.items():
+            atomic_write_bytes(output_dir / name, payload)
+        # Verify the bytes that readers will consume before advertising commit.
+        for name, expected in artifacts.items():
+            current = output_dir / name
+            if not current.is_file() or file_sha256(current) != expected["sha256"]:
+                raise PipelineError(f"published artifact verification failed: {name}")
+        atomic_write_json(commit_path, commit)
+    except Exception:
+        for name, payload in previous.items():
+            target = output_dir / name
+            if payload is None:
+                target.unlink(missing_ok=True)
+            else:
+                atomic_write_bytes(target, payload)
+        if previous_commit is None:
+            commit_path.unlink(missing_ok=True)
+        else:
+            atomic_write_bytes(commit_path, previous_commit)
+        raise
+    return commit
 
 
 def read_last_success(status_path: Path) -> str | None:
@@ -476,13 +755,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--skip-telegram", action="store_true")
     parser.add_argument("--skip-outcomes", action="store_true")
+    parser.add_argument(
+        "--disable-healthcheck",
+        action="store_true",
+        help="Do not send start/success/failure pings even when HEALTHCHECK_PING_URL is set.",
+    )
     parser.add_argument("--enrichment-workers", type=int, default=4)
     parser.add_argument("--target-notional-usdt", type=float, default=10_000.0)
     parser.add_argument("--risk-budget-usdt", type=float, default=100.0)
+    parser.add_argument("--portfolio-notional-cap-usdt", type=float, default=10_000.0)
+    parser.add_argument("--btc-beta-notional-cap-usdt", type=float, default=10_000.0)
+    parser.add_argument("--single-symbol-weight-cap", type=float, default=0.30)
+    parser.add_argument("--correlation-cluster-weight-cap", type=float, default=0.50)
     parser.add_argument("--min-derivative-coverage", type=float, default=0.90)
     parser.add_argument(
         "--expected-local-time",
-        help="Optional HH:MM schedule target used only for lateness reporting.",
+        help="Optional HH:MM or HH:MM:SS schedule target used only for lateness reporting.",
     )
     parser.add_argument("--lateness-warning-minutes", type=float, default=5.0)
     parser.add_argument("--min-outcomes-per-horizon", type=int, default=100)
@@ -490,6 +778,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--default-round-trip-slippage-bps", type=float, default=10.0
     )
+    parser.add_argument("--assumed-leverage", type=float, default=1.0)
+    parser.add_argument("--maintenance-margin-rate", type=float, default=0.005)
+    parser.add_argument("--minimum-liquidation-buffer-pct", type=float, default=0.5)
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -502,8 +793,17 @@ def main() -> int:
     args = parse_args()
     if not 1 <= args.enrichment_workers <= 8:
         raise SystemExit("--enrichment-workers must be between 1 and 8")
-    if args.target_notional_usdt <= 0 or args.risk_budget_usdt <= 0:
-        raise SystemExit("target notional and risk budget must be positive")
+    if (
+        args.target_notional_usdt <= 0
+        or args.risk_budget_usdt <= 0
+        or args.portfolio_notional_cap_usdt <= 0
+        or args.btc_beta_notional_cap_usdt <= 0
+    ):
+        raise SystemExit("target notional, risk budget and portfolio caps must be positive")
+    if not 0 < args.single_symbol_weight_cap <= 1:
+        raise SystemExit("--single-symbol-weight-cap must be in (0, 1]")
+    if not 0 < args.correlation_cluster_weight_cap <= 1:
+        raise SystemExit("--correlation-cluster-weight-cap must be in (0, 1]")
     if not 0 < args.min_derivative_coverage <= 1:
         raise SystemExit("--min-derivative-coverage must be in (0, 1]")
     if args.lateness_warning_minutes < 0:
@@ -512,6 +812,10 @@ def main() -> int:
         raise SystemExit("--min-outcomes-per-horizon must be positive")
     if args.round_trip_fee_bps < 0 or args.default_round_trip_slippage_bps < 0:
         raise SystemExit("cost assumptions must be non-negative")
+    if args.assumed_leverage < 1.0:
+        raise SystemExit("--assumed-leverage must be >= 1")
+    if args.maintenance_margin_rate < 0 or args.minimum_liquidation_buffer_pct < 0:
+        raise SystemExit("margin rate and liquidation buffer must be non-negative")
     output_dir = args.output_dir.resolve()
     lock_path = output_dir / ".daily_pipeline.lock"
     status_path = output_dir / "daily_pipeline_status.json"
@@ -519,12 +823,30 @@ def main() -> int:
     execution_id = str(uuid.uuid4())
     last_success = read_last_success(status_path)
     archive_dir: Path | None = None
+    data_commit: dict[str, Any] | None = None
     research_status: dict[str, Any] = {"status": "skipped"}
+    position_status: dict[str, Any] = {"status": "skipped"}
+    healthcheck_enabled = not args.disable_healthcheck and not args.dry_run
+    start_ping = (
+        ping_healthcheck(PingState.START)
+        if healthcheck_enabled
+        else None
+    )
 
     try:
         with exclusive_lock(lock_path):
             with tempfile.TemporaryDirectory(prefix="binance-pipeline-") as temporary:
                 staging_dir = Path(temporary) / "data"
+                run_command([
+                    sys.executable,
+                    str(PROJECT_DIR / "market_snapshot.py"),
+                    "--execution-id",
+                    execution_id,
+                    "--started-utc",
+                    started_utc,
+                    "--output",
+                    str(staging_dir / "binance_open_book_snapshot.json"),
+                ])
                 run_command([
                     sys.executable,
                     str(PROJECT_DIR / "build_binance_universe.py"),
@@ -552,6 +874,8 @@ def main() -> int:
                     str(staging_dir / "binance_strength_ranking.json"),
                     "--universe",
                     str(staging_dir / "binance_universe.json"),
+                    "--open-snapshot",
+                    str(staging_dir / "binance_open_book_snapshot.json"),
                     "--output-dir",
                     str(staging_dir),
                     "--workers",
@@ -572,10 +896,24 @@ def main() -> int:
                     str(args.risk_budget_usdt),
                     "--target-notional-usdt",
                     str(args.target_notional_usdt),
+                    "--portfolio-notional-cap-usdt",
+                    str(args.portfolio_notional_cap_usdt),
+                    "--btc-beta-notional-cap-usdt",
+                    str(args.btc_beta_notional_cap_usdt),
+                    "--single-symbol-weight-cap",
+                    str(args.single_symbol_weight_cap),
+                    "--correlation-cluster-weight-cap",
+                    str(args.correlation_cluster_weight_cap),
                     "--pipeline-started-utc",
                     started_utc,
                     "--lateness-warning-minutes",
                     str(args.lateness_warning_minutes),
+                    "--assumed-leverage",
+                    str(args.assumed_leverage),
+                    "--maintenance-margin-rate",
+                    str(args.maintenance_margin_rate),
+                    "--minimum-liquidation-buffer-pct",
+                    str(args.minimum_liquidation_buffer_pct),
                 ]
                 if args.expected_local_time:
                     finalize_command.extend(
@@ -598,6 +936,14 @@ def main() -> int:
                             str(staging_dir / "binance_strength_ranking.json"),
                             "--derivatives",
                             str(staging_dir / "binance_derivatives_top50.json"),
+                            "--tradingview-file",
+                            str(staging_dir / "tradingview_strength_top50.txt"),
+                            "--pending",
+                            str(staging_dir / "pending_execution.json"),
+                            "--pre-breakout",
+                            str(staging_dir / "binance_pre_breakout_watchlist.json"),
+                            "--pre-breakout-file",
+                            str(staging_dir / "tradingview_pre_breakout_top5.txt"),
                             "--dry-run",
                         ])
                     print(f"dry-run validated: {json.dumps(summary, ensure_ascii=False)}")
@@ -613,7 +959,11 @@ def main() -> int:
                     output_dir,
                     metadata=ranking_metadata,
                 )
-                publish_outputs(staging_dir, output_dir)
+                data_commit = publish_outputs(
+                    staging_dir,
+                    output_dir,
+                    metadata=ranking_metadata,
+                )
 
                 try:
                     research_command = [
@@ -646,56 +996,133 @@ def main() -> int:
                             encoding="utf-8"
                         )
                     )
+                    run_command([
+                        sys.executable,
+                        str(PROJECT_DIR / "position_manager.py"),
+                        "--database",
+                        str(output_dir / "binance_research.sqlite3"),
+                        "--ranking",
+                        str(output_dir / "binance_strength_ranking.json"),
+                        "--derivatives",
+                        str(output_dir / "binance_derivatives_top50.json"),
+                        "--output",
+                        str(output_dir / "position_state.json"),
+                    ])
+                    position_status = json.loads(
+                        (output_dir / "position_state.json").read_text(encoding="utf-8")
+                    )
+                    run_command([
+                        sys.executable,
+                        str(PROJECT_DIR / "evaluate_shadow_cvd.py"),
+                        "--database",
+                        str(output_dir / "binance_research.sqlite3"),
+                        "--output",
+                        str(output_dir / "shadow_cvd_ic_report.json"),
+                    ])
                 except (PipelineError, OSError, json.JSONDecodeError) as exc:
                     # The report and immutable archive are already valid. Preserve
                     # them while surfacing the research-ledger warning in status.
                     research_status = {"status": "failed", "error": str(exc)}
 
             telegram_status = "skipped"
+            telegram_error: str | None = None
             if args.config.exists() and not args.skip_telegram:
-                run_command([
-                    sys.executable,
-                    str(PROJECT_DIR / "telegram_delivery.py"),
-                    "--config",
-                    str(args.config),
-                    "--ranking",
-                    str(output_dir / "binance_strength_ranking.csv"),
-                    "--metadata",
-                    str(output_dir / "binance_strength_ranking.json"),
-                    "--derivatives",
-                    str(output_dir / "binance_derivatives_top50.json"),
-                    "--research-status",
-                    str(output_dir / "research_update_status.json"),
-                    "--state-file",
-                    str(output_dir / "telegram_delivery_state.json"),
-                ])
-                telegram_status = "delivered_or_already_complete"
+                try:
+                    run_command([
+                        sys.executable,
+                        str(PROJECT_DIR / "telegram_delivery.py"),
+                        "--config",
+                        str(args.config),
+                        "--ranking",
+                        str(output_dir / "binance_strength_ranking.csv"),
+                        "--metadata",
+                        str(output_dir / "binance_strength_ranking.json"),
+                        "--derivatives",
+                        str(output_dir / "binance_derivatives_top50.json"),
+                        "--tradingview-file",
+                        str(output_dir / "tradingview_strength_top50.txt"),
+                        "--pending",
+                        str(output_dir / "pending_execution.json"),
+                        "--pre-breakout",
+                        str(output_dir / "binance_pre_breakout_watchlist.json"),
+                        "--pre-breakout-file",
+                        str(output_dir / "tradingview_pre_breakout_top5.txt"),
+                        "--research-status",
+                        str(output_dir / "research_update_status.json"),
+                        "--state-file",
+                        str(output_dir / "telegram_delivery_state.json"),
+                    ])
+                    telegram_status = "delivered_or_already_complete"
+                except (PipelineError, OSError) as exc:
+                    # Data is already committed and remains valid.  Telegram is
+                    # an independently retryable delivery boundary.
+                    telegram_status = "failed"
+                    telegram_error = str(exc)
 
             completed_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            delivery_ok = telegram_status != "failed"
+            success_ping = (
+                ping_healthcheck(PingState.SUCCESS)
+                if healthcheck_enabled and delivery_ok
+                else None
+            )
+            failure_ping = (
+                ping_healthcheck(PingState.FAILURE)
+                if healthcheck_enabled and not delivery_ok
+                else None
+            )
+            pipeline_status = "success" if delivery_ok else "degraded"
             atomic_write_json(status_path, {
-                "status": "success",
+                "status": pipeline_status,
                 "started_utc": started_utc,
                 "completed_utc": completed_utc,
                 "last_success_utc": completed_utc,
+                "data_commit": data_commit,
+                "data_commit_status": "committed" if data_commit else "unknown",
                 "telegram": telegram_status,
+                "telegram_error": telegram_error,
                 "research": research_status,
+                "positions": position_status.get("counts", position_status),
+                "healthcheck": {
+                    "status": (
+                        "disabled" if not healthcheck_enabled
+                        else "failed" if failure_ping and failure_ping.attempted and not failure_ping.delivered
+                        else "failed" if not delivery_ok
+                        else "not_configured" if not success_ping or not success_ping.attempted
+                        else "success" if success_ping.delivered else "failed"
+                    ),
+                    "enabled": healthcheck_enabled,
+                    "start_delivered": bool(start_ping and start_ping.delivered),
+                    "success_delivered": bool(success_ping and success_ping.delivered),
+                    "success_error": success_ping.error if success_ping else None,
+                    "failure_delivered": bool(failure_ping and failure_ping.delivered),
+                    "failure_error": failure_ping.error if failure_ping else None,
+                },
                 "archive_dir": str(archive_dir) if archive_dir else None,
                 **summary,
             })
             print(f"pipeline complete: {json.dumps(summary, ensure_ascii=False)}")
-            return 0
+            return 0 if delivery_ok else 1
     except PipelineBusyError as exc:
+        if healthcheck_enabled:
+            ping_healthcheck(PingState.FAILURE)
         print(f"pipeline skipped: {exc}", file=sys.stderr)
         return 2
-    except (PipelineError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except Exception as exc:
         failed_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        atomic_write_json(status_path, {
-            "status": "failed",
-            "started_utc": started_utc,
-            "failed_utc": failed_utc,
-            "last_success_utc": last_success,
-            "error": str(exc),
-        })
+        # A dry run promises not to publish or mutate production state.  Its
+        # failure is returned to the caller but must not overwrite the latest
+        # successful scheduled-run status used by monitoring and Telegram.
+        if not args.dry_run:
+            atomic_write_json(status_path, {
+                "status": "failed",
+                "started_utc": started_utc,
+                "failed_utc": failed_utc,
+                "last_success_utc": last_success,
+                "error": str(exc),
+            })
+        if healthcheck_enabled:
+            ping_healthcheck(PingState.FAILURE)
         print(f"pipeline failed: {exc}", file=sys.stderr)
         return 1
 
