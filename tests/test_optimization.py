@@ -9,6 +9,7 @@ from entry_quality import apply_promoted_policy
 from entry_research import build_report, record_observations
 from pipeline_utils import STRATEGY_VERSION
 from strategy_research import run
+from research_experiment import current_experiment
 
 
 class OptimizationTests(unittest.TestCase):
@@ -41,15 +42,17 @@ class OptimizationTests(unittest.TestCase):
                     self.assertIn('INVALID_PROMOTION_FILE', row['why_not'])
 
     def test_invalid_calibration_does_not_skip_active_policy(self):
+        experiment=current_experiment(config_hash='fixture-config')
+        envelope={'experiment':experiment,'experiment_id':experiment['experiment_id']}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'active_entry_policy.json'
             path.write_text(json.dumps({'strategy_version': STRATEGY_VERSION,
                 'status': 'active', 'scope': 'simulation_entry_quality_only',
-                'minimum_score': 80, 'id': 'quality80'}))
+                'minimum_score': 80, 'id': 'quality80', **envelope}))
             for payload in ([], {'strategy_version': STRATEGY_VERSION, 'bins': [None]}):
                 with self.subTest(payload=payload):
                     path.with_name('entry_quality_calibration.json').write_text(json.dumps(payload))
-                    row = {'status': 'READY', 'execution_ready': True, 'entry_quality_score': 70}
+                    row = {'status': 'READY', 'execution_ready': True, 'entry_quality_score': 70, **envelope}
                     apply_promoted_policy(row, path)
                     self.assertIsNone(row['calibrated_win_rate'])
                     self.assertIn('PROMOTED_ENTRY_QUALITY_GATE', row['why_not'])
@@ -59,5 +62,4 @@ class OptimizationTests(unittest.TestCase):
             root = Path(folder)
             sqlite3.connect(root / 'binance_research.sqlite3').close()
             report = run(root, fetch_market=False)
-            self.assertEqual(report['position_attributions'], [])
             self.assertFalse(report['promotion_allowed'])

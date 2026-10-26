@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import certifi
 
 from pipeline_utils import atomic_write_json, parse_utc
+from strategy_diagnostics import build_entry_screening
 
 
 DEFAULT_CONFIG = Path(__file__).with_name(".telegram_config.json")
@@ -341,7 +342,9 @@ def build_watch_message(pre_breakout: dict[str, Any], pending: dict[str, Any],
                 and bool(metadata.get('signal_bar_close_utc'))
                 and metadata.get('signal_bar_close_utc') == pending.get('signal_bar_close_utc'))
     plans = {row['symbol']: row for row in pending.get('candidates', [])} if same_run else {}
-    lines = ['<b>蓄勢與回踩觀察</b>', f'本次 {len(watchlist)} 檔｜條件成立後才會模擬開倉。', '']
+    screening_by_symbol = {row['symbol']: row for row in
+                           build_entry_screening(metadata, pending, observed_at=now)['candidates']}
+    lines = ['<b>蓄勢與回踩觀察</b>', f'本次 {len(watchlist)} 檔｜條件成立後保留研究觀察。', '']
     for row in watchlist:
         symbol = str(row.get('symbol') or 'n/a')
         lines.extend([
@@ -361,7 +364,7 @@ def build_watch_message(pre_breakout: dict[str, Any], pending: dict[str, Any],
         state = plan.get('lifecycle') or {}
         status = str(plan.get('status') or 'PENDING')
         if status == 'ENTERED' or state.get('entry_state') == 'ENTERED':
-            lines.extend(['監控：已模擬開倉，後續由持倉管理追蹤。', ''])
+            lines.extend(['監控：本輪條件已確認，後續只保留研究觀察。', ''])
             continue
         if status in {'EXPIRED', 'REJECTED'} or state.get('signal_state') in {'EXPIRED', 'INVALIDATED', 'CLOSED'}:
             lines.extend(['監控：計畫已到期或失效，等待下一輪。', ''])
@@ -376,8 +379,11 @@ def build_watch_message(pre_breakout: dict[str, Any], pending: dict[str, Any],
             continue
         mode = state.get('entry_mode') or ('BREAKOUT' if plan.get('trade_setup') == 'volume_breakout' else 'PULLBACK')
         action = '等待突破' if mode == 'BREAKOUT' else '等待回踩'
-        if status == 'READY':
-            action = '已通過確認，等待模擬成交回報'
+        screening = screening_by_symbol.get(symbol, {})
+        if screening.get('status') == 'ready':
+            action = '已通過確認，等待後續研究結果'
+        elif screening.get('status') == 'blocked':
+            action = '暫不進場；' + screening['reason']
         prefix = '已併入強勢計畫；' if plan.get('signal_origin', 'strength') == 'strength' else ''
         low, high, stop = (number(plan.get(key)) for key in ('entry_zone_low', 'entry_zone_high', 'initial_stop'))
         if low is None or high is None or stop is None or not high >= low > stop > 0:
@@ -392,11 +398,212 @@ def build_watch_message(pre_breakout: dict[str, Any], pending: dict[str, Any],
         ])
     if not watchlist:
         lines.extend(['本次沒有同時符合收縮、型態與合約條件的標的。', ''])
-    lines.append('價格進入區間仍須新的 15m 收盤確認及風控；以上為模擬策略觀察。')
+    lines.append('價格進入區間仍須新的 15m 收盤確認及風控；以上為研究觀察。')
     message = '\n'.join(lines)
     if len(message) > MAX_TELEGRAM_TEXT:
         raise TelegramError('蓄勢觀察訊息超過 Telegram 長度限制')
     return message
+
+
+def build_entry_screening_messages(report: dict[str, Any]) -> list[str]:
+    """Render the monitored candidate list without treating a snapshot as an order."""
+    counts = report['counts']
+    header = [
+        '<b>4H＋15m 進場篩選清單</b>',
+        '4 小時選候選 → 15 分鐘收盤確認 → 進場風控',
+        '監控快照：' + html.escape(local_time(report.get('source_observed_utc'))) + ' 台北',
+        '4H 訊號：' + html.escape(local_time(report.get('signal_bar_close_utc'))) + ' 台北',
+        f"符合進場條件 {counts['ready']}｜等待觸發 {counts['waiting']}｜暫不進場 {counts['blocked']}｜僅觀察 {counts.get('observing', 0)}",
+        '',
+    ]
+    footer = '\n研究監控快照；4H＋15m 的扣成本效益尚待比較驗證。'
+    messages, current = [], '\n'.join(header)
+    for row in report['candidates']:
+        marker = {'ready': '✅', 'waiting': '⏳', 'blocked': '⛔', 'observing': '🔎'}[row['status']]
+        lines = [f"{marker} <code>{html.escape(str(row['symbol']))}</code>｜<b>{row['label']}</b>",
+                 html.escape(row['reason'])]
+        if row['status'] in {'ready', 'waiting'}:
+            lines.append(f"計畫區間 {display_price(row['entry_zone_low'])}–{display_price(row['entry_zone_high'])}｜"
+                         f"停損 {display_price(row['initial_stop'])}")
+        lines.append('最近監控：' + html.escape(local_time(row['last_checked_utc']) if row.get('last_checked_utc') else '尚未檢查')
+                     + '｜確認棒：' + html.escape(local_time(row['confirmation_bar_close_utc']) if row.get('confirmation_bar_close_utc') else '尚無資料'))
+        context = row.get('timing_context') or {}
+        if row.get('entry_mode'):
+            lines.append('模式：' + ('回踩續強（突破局部高點後回測）' if row['entry_mode'] == 'PULLBACK' else '收斂放量突破'))
+        tracking = row.get('rank_tracking') or {}
+        lines.append(f"觸發參考 {display_price(row.get('trigger_price'))}｜失效 {display_price(row.get('initial_stop'))}")
+        if context.get('ema_extension_atr') is not None:
+            lines.append(f"距 4H EMA20：{context['ema_extension_atr']:.2f} ATR")
+        if context.get('resistance_price'):
+            rr = context.get('net_rr_to_resistance')
+            lines.append(f"上方歷史壓力 {display_price(context['resistance_price'])}｜淨 RR（未含未來 funding）{f'{rr:.2f}' if rr is not None else '待報價'}")
+            lines.append(f"空間估算採觀察價 {display_price(context.get('reference_price'))}；非計畫成交價")
+        else:
+            lines.append('上方壓力：尚未辨識，不以示意 2R 當目標')
+        if tracking.get('history_bars'):
+            lines.append(f"前 {tracking['history_bars']} 個觀察棒 Top50 比例 {tracking['top50_fraction']:.0%}｜名次改善 {tracking['rank_improvement']:+d}")
+        block = '\n'.join(lines) + '\n'
+        if len(current + '\n' + block + footer) > SAFE_MESSAGE_SIZE:
+            messages.append(current + footer)
+            current = '<b>4H＋15m 進場篩選清單（續）</b>\n'
+        current += '\n' + block
+    if not report['candidates']:
+        current += '\n目前沒有已建立 15 分鐘監控計畫的候選。\n'
+    messages.append(current + footer)
+    if any(len(message) > MAX_TELEGRAM_TEXT for message in messages):
+        raise TelegramError('進場篩選清單超過 Telegram 長度限制')
+    return messages
+
+
+
+def build_monitor_summary_messages(
+    report: dict[str, Any], metadata: dict[str, Any],
+    rows: list[dict[str, Any]], pre_breakout: dict[str, Any],
+) -> list[str]:
+    """One card per symbol; execution screening alone determines readiness."""
+    def text(value: Any) -> str:
+        value = str(value or '').strip()
+        return html.escape(value if len(value) <= 180 else value[:177] + '…')
+
+    # If duplicate plans disagree, display the more restrictive observation.
+    priority = {'blocked': 0, 'observing': 1, 'waiting': 2, 'ready': 3}
+    candidates: dict[str, dict[str, Any]] = {}
+    for row in report['candidates']:
+        symbol = str(row.get('symbol') or '')
+        if symbol and (symbol not in candidates or
+                       priority[row['status']] < priority[candidates[symbol]['status']]):
+            candidates[symbol] = row
+    watch_meta = pre_breakout.get('metadata') or {}
+    watch_matches = (bool(metadata.get('execution_id'))
+                     and watch_meta.get('execution_id') == metadata.get('execution_id')
+                     and bool(metadata.get('signal_bar_close_utc'))
+                     and watch_meta.get('signal_bar_close_utc') == metadata.get('signal_bar_close_utc'))
+    watches = {str(row['symbol']): row for row in pre_breakout.get('watchlist', [])
+               if row.get('symbol')} if watch_matches else {}
+    picks = {str(row['symbol']): row for row in rows
+             if row.get('symbol') and true_value(row.get('quality_long_pick'))}
+    symbols = list(dict.fromkeys([*candidates, *watches, *picks]))
+    symbols.sort(key=lambda symbol: (
+        {'ready': 0, 'waiting': 1, 'blocked': 2}.get(candidates.get(symbol, {}).get('status'), 3),
+        number(candidates.get(symbol, {}).get('strength_rank')) or 999999,
+        symbol,
+    ))
+    counts = {status: sum(row['status'] == status for row in candidates.values())
+              for status in ('ready', 'waiting', 'blocked')}
+    observing = sum(symbol not in candidates or candidates[symbol]['status'] == 'observing' for symbol in symbols)
+    header = [
+        '<b>📋 4H 候選與進場監控</b>',
+        '更新：' + text(local_time(report.get('as_of_utc'))) + ' 台北',
+        '4H 訊號：' + text(local_time(report.get('signal_bar_close_utc'))) + ' 台北',
+        f"符合條件 {counts['ready']}｜等待觸發 {counts['waiting']}｜暫不進場 {counts['blocked']}｜僅觀察 {observing}",
+    ]
+    if candidates and not report.get('source_matches'):
+        header.append('⚠️ 監控資料與本輪不一致，舊計畫暫不適用。')
+    if pre_breakout.get('watchlist') and not watch_matches:
+        header.append('⚠️ 型態觀察資料與本輪不一致，本次未合併。')
+    unchecked = sum(not row.get('last_checked_utc') and row['status'] != 'observing' for row in candidates.values())
+    if unchecked:
+        header.append(f'尚未完成首次 15m 檢查：{unchecked} 檔')
+    footer = '\n候選不代表成交；仍須新的 15m 收盤確認及即時風控。僅供研究。'
+    messages, current = [], '\n'.join(header)
+    for symbol in symbols:
+        row, watch, pick = candidates.get(symbol), watches.get(symbol, {}), picks.get(symbol, {})
+        status = row['status'] if row else 'watch'
+        marker = {'ready': '✅', 'waiting': '⏳', 'blocked': '⛔', 'watch': '🔎', 'observing': '🔎'}[status]
+        label = row['label'] if row else '僅觀察'
+        lines = [f"{marker} <b>{text(symbol)}｜{text(label)}</b>",
+                 text(row['reason']) if row else '尚無本輪有效監控計畫，等待建立與確認。']
+        if row and status in {'ready', 'waiting'}:
+            zone_label = ('回測進場區' if row.get('entry_zone_revision') else
+                          '首次回踩觀察區（待建立進場區）' if (row.get('timing_plan') or {}).get('zone_policy') == 'confirmed_pivot_retest'
+                          else '區間')
+            lines.extend([
+                f"{zone_label} <code>{display_price(row.get('entry_zone_low'))}–{display_price(row.get('entry_zone_high'))}</code>",
+                f"停損 <code>{display_price(row.get('initial_stop'))}</code>"
+                + (f"｜觸發參考 {display_price(row['trigger_price'])}" if row.get('trigger_price') else ''),
+                '有效至：' + text(local_time(row.get('expires_utc'))) + ' 台北',
+            ])
+        if watch:
+            lines.append('型態：' + text(watch.get('setup_label') or '待更新'))
+            if watch.get('reasons'):
+                lines.append('優點：' + text(watch['reasons']))
+            warning = watch.get('weaknesses') or ('合約狀態謹慎' if watch.get('execution_state') == 'caution' else '')
+            if warning:
+                lines.append('留意：' + text(warning))
+        elif pick.get('recommendation_reason'):
+            lines.append('觀察：' + text(pick['recommendation_reason']))
+        if pick.get('execution_reasons'):
+            lines.append('風控：' + text(pick['execution_reasons']))
+        if row and status != 'observing':
+            lines.append('最近檢查：' + (text(local_time(row['last_checked_utc'])) + ' 台北'
+                                      if row.get('last_checked_utc') else '尚未檢查'))
+            if row.get('confirmation_bar_close_utc'):
+                lines.append('確認棒：' + text(local_time(row['confirmation_bar_close_utc'])) + ' 台北')
+        block = '\n\n' + '\n'.join(lines)
+        if len(current + block + footer) > SAFE_MESSAGE_SIZE:
+            messages.append(current + footer)
+            current = '<b>📋 4H 候選與進場監控（續）</b>'
+        current += block
+    if not symbols:
+        current += '\n\n本輪沒有監控候選或型態觀察標的。'
+    messages.append(current + footer)
+    if any(len(message) > MAX_TELEGRAM_TEXT for message in messages):
+        raise TelegramError('合併監控摘要超過 Telegram 長度限制')
+    return messages
+
+
+def build_research_summary(directory: Path) -> str | None:
+    """Optional research status; never label hypothetical entries as positions."""
+    reports = {}
+    for name in ('research_nav_report','waiting_comparison_report','research_evidence_report'):
+        try:
+            reports[name]=json.loads((directory/(name+'.json')).read_text())
+        except (OSError,ValueError):
+            reports[name]={}
+    nav, waiting = reports['research_nav_report'], reports['waiting_comparison_report']
+    if not nav and not waiting:
+        return None
+    lines=['<b>📊 研究進度（非真實帳戶／持倉）</b>']
+    quality=nav.get('portfolios',{}).get('quality_baseline',{})
+    if quality:
+        if quality.get('status')=='complete_through_as_of':
+            lines.append(f"目前規則標準化帳本：NAV {quality['nav_usdt']:.2f}／初始 10000 USDT｜浮動 {quality['unrealized_pnl_usdt']:+.2f} USDT")
+        elif quality.get('status')=='no_entries':
+            lines.append('目前規則標準化帳本：尚無符合條件的假設進場，不代表績效為零。')
+        else:
+            lines.append('目前規則標準化帳本：NAV 資料未齊，暫不顯示績效。')
+        quality_at=quality.get('as_of_ms') or nav.get('family_as_of_ms',{}).get('quality')
+        if quality_at is not None:
+            valuation=datetime.fromtimestamp(quality_at/1000,timezone.utc).isoformat()
+            lines.append('目前規則評價時間：'+html.escape(local_time(valuation))+' 台北')
+    if any(name.startswith('timing_') for name in nav.get('portfolios',{})):
+        lines.append('以下為 Top50 timing-v1 比較實驗，與目前進場規則分開計算。')
+    p=waiting.get('progress',{})
+    if p:
+        lines.append(f"假設進場觀察 {p.get('observed_hypotheses',0)}｜成熟標籤 {p.get('completed_labels',0)}")
+        lines.append(f"等待時間到 {p.get('pending_horizon',0)}｜已到期待補資料 {p.get('mature_awaiting_data',0)}")
+        if p.get('next_label_eligible_at'):
+            lines.append('下一批最早可補報酬：'+html.escape(local_time(p['next_label_eligible_at']))+' 台北')
+        lines.append('標籤進度時間：'+html.escape(local_time(waiting.get('generated_at') or 'unknown'))+' 台北')
+    for name,label in (('IMMEDIATE','入榜觀察'),('PULLBACK','回踩'),('BREAKOUT','收斂突破')):
+        v=nav.get('portfolios',{}).get('timing_'+name,{})
+        if v.get('status')=='no_entries':
+            lines.append(label+'：尚無符合條件的假設進場，不代表績效為零。')
+        elif v.get('status')=='complete_through_as_of':
+            lines.append(f"{label}：研究 NAV {v['nav_usdt']:.2f}／初始 10000 USDT｜浮動 {v['unrealized_pnl_usdt']:+.2f} USDT｜納入 {v['accepted_hypotheses']} 筆")
+            sharpe=v.get('sharpe_annualized')
+            lines.append(f"夏普 {sharpe:.2f}（描述性估計）" if sharpe is not None else
+                         f"夏普暫不提供：完整日報酬 {v.get('daily_returns_n',0)}/30；天數足夠後仍須有非零波動。")
+        elif v:
+            lines.append(label+'：NAV 資料未齊，暫不顯示績效。')
+    timing_at=nav.get('family_as_of_ms',{}).get('timing',nav.get('as_of_ms'))
+    if timing_at is not None and any(name.startswith('timing_') for name in nav.get('portfolios',{})):
+        valuation=datetime.fromtimestamp(timing_at/1000,timezone.utc).isoformat()
+        lines.append('比較實驗 NAV 評價時間：'+html.escape(local_time(valuation))+' 台北')
+    ready=reports['research_evidence_report'].get('promotion_ready') is True
+    lines.append('研究升級證據門檻已通過；不代表未來獲利。' if ready else '研究升級尚未通過證據門檻，不自動放寬策略。')
+    lines.append('NAV 含費用、funding 與 5m mark 浮動損益；不是實盤績效。')
+    return '\n'.join(lines)
 
 
 def build_messages(
@@ -408,12 +615,16 @@ def build_messages(
     research_status: dict[str, Any] | None = None,
     pending_execution: dict[str, Any] | None = None,
     pre_breakout: dict[str, Any] | None = None,
+    early_warning: dict[str, Any] | None = None,
+    observed_at: datetime | None = None,
 ) -> list[str]:
     derivative_metadata = derivative_metadata or {}
     derivatives = derivatives or {}
     research_status = research_status or {}
     pending_execution = pending_execution or {}
     pre_breakout = pre_breakout or {}
+    entry_screening = build_entry_screening(metadata, pending_execution, observed_at=observed_at,
+                                            early_warning=early_warning)
     regime = metadata.get("market_regime", {})
     regime_state = str(regime.get("state") or ("risk_on" if regime.get("not_crash") else "crash"))
     regime_label = {
@@ -423,8 +634,8 @@ def build_messages(
     }.get(regime_state, regime_state)
     regime_multiplier = number(regime.get("multiplier"))
     candidate_count = sum(row.get("long_candidate") == "True" for row in rows)
-    execution_ready_count = sum(row.get("execution_ready") == "True" for row in rows)
-    pending_count = int(pending_execution.get("candidate_count") or 0)
+    execution_ready_count = entry_screening['counts']['ready']
+    pending_count = entry_screening['counts']['waiting']
     signal_time = metadata.get("signal_bar_close_utc") or "unknown"
     generated = metadata.get("generated_utc") or "unknown"
     header = [
@@ -432,8 +643,8 @@ def build_messages(
         f"訊號 K 棒：<code>{html.escape(local_time(signal_time))} 台北</code>",
         f"BTC 市場狀態：{regime_label}｜風險乘數 x{(regime_multiplier if regime_multiplier is not None else 0):.1f}",
         f"Top 50 強勢候選（未含合約過濾）：<b>{candidate_count}</b>",
-        f"第二階段可執行候選：<b>{execution_ready_count}</b>",
-        f"15m 待確認候選：<b>{pending_count}</b>",
+        f"15m 符合進場條件：<b>{execution_ready_count}</b>",
+        f"15m 等待觸發：<b>{pending_count}</b>｜暫不進場：<b>{entry_screening['counts']['blocked']}</b>｜僅觀察：<b>{entry_screening['counts'].get('observing',0)}</b>",
         "標記：✅ 強勢候選　🟡 中度擁擠　🔴 流動性／合約高風險",
     ]
     schedule = metadata.get("schedule", {})
@@ -474,167 +685,12 @@ def build_messages(
     messages.append("\n".join(current))
     if any(len(message) > MAX_TELEGRAM_TEXT for message in messages):
         raise TelegramError("訊息分段後仍超過 Telegram 長度限制")
-    quality_picks = sorted(
-        (row for row in rows if row.get("quality_long_pick") == "True"),
-        key=lambda row: int(row["quality_long_rank"]),
-    )
-    quality_lines = [
-        "<b>今日最終可執行多單精選</b>",
-        "流程：現貨強勢＋日線/4H型態 → 合約第二階段 → ATR定倉 → 組合風控",
-        "正資金費率 &gt; 0.1% 與 blocked 已排除；合約風險未混入強勢分數。",
-        (
-            f"合約 enrichment：{int(derivative_metadata.get('complete_symbols') or 0)}/"
-            f"{int(derivative_metadata.get('requested_symbols') or 0)} 完整｜"
-            f"滑價測試名目 {unsigned(derivative_metadata.get('target_notional_usdt'), 0, ' USDT')}"
-            if derivative_metadata
-            else "合約 enrichment：本次無可用資料"
-        ),
-        "",
-    ]
-    maturity = research_status.get("maturity", {})
-    if maturity:
-        counts = maturity.get("outcomes_by_horizon", {})
-        bars = maturity.get("independent_signal_bars_by_horizon", {})
-        minimum = int(maturity.get("minimum_outcomes_per_horizon") or 0)
-        quality_lines.extend([
-            (
-                f"研究成熟度（正式排程去重）：4H {int(counts.get('4h') or 0)}/{minimum}｜"
-                f"24H {int(counts.get('24h') or 0)}/{minimum}｜"
-                f"3D {int(counts.get('3d') or 0)}/{minimum}｜"
-                f"7D {int(counts.get('7d') or 0)}/{minimum}"
-            ),
-            (
-                f"獨立訊號棒：4H {int(bars.get('4h') or 0)}｜"
-                f"24H {int(bars.get('24h') or 0)}｜"
-                f"3D {int(bars.get('3d') or 0)}｜7D {int(bars.get('7d') or 0)}"
-            ),
-            (
-                "樣本仍在累積，不依目前少量結果調整策略門檻。"
-                if maturity.get("calibration_ready") is not True
-                else "已達最低校準樣本門檻，但仍需 walk-forward 驗證。"
-            ),
-            "",
-        ])
-    portfolio = metadata.get("portfolio_risk", {})
-    if portfolio:
-        quality_lines.extend([
-            (
-                f"組合：名目 {unsigned(portfolio.get('allocated_gross_notional_usdt'), 0, ' USDT')}/"
-                f"{unsigned(portfolio.get('portfolio_notional_cap_usdt'), 0, ' USDT')}｜"
-                f"|BTC beta| {unsigned(portfolio.get('allocated_abs_btc_beta_notional_usdt'), 0, ' USDT')}/"
-                f"{unsigned(portfolio.get('btc_beta_notional_cap_usdt'), 0, ' USDT')}"
-            ),
-            (
-                f"上限：單幣 {unsigned((number(portfolio.get('single_symbol_weight_cap')) or 0) * 100, 0, '%')}｜"
-                f"高相關群組 {unsigned((number(portfolio.get('correlation_cluster_weight_cap')) or 0) * 100, 0, '%')}"
-            ),
-            "",
-        ])
-    if quality_picks:
-        for row in quality_picks:
-            derivative = derivatives.get(row["symbol"], {})
-            crowding_state = str(derivative.get("crowding_state") or "unavailable")
-            crowding_label = {
-                "normal": "🟢 正常",
-                "caution": "🟡 謹慎",
-                "blocked": "🔴 阻擋",
-            }.get(crowding_state, "⚪ 無資料")
-            quality_lines.extend([
-                (
-                    f"<b>{int(row['quality_long_rank'])}. <code>{html.escape(row['symbol'])}</code></b>｜"
-                    f"{html.escape(row['entry_strategy'])}｜"
-                    f"{html.escape(str(row.get('execution_state') or 'unknown'))}"
-                ),
-                html.escape(row["recommendation_reason"]),
-                (
-                    f"合約：{crowding_label} x{unsigned(derivative.get('crowding_multiplier'), 1)}｜"
-                    f"OI 24H {signed(derivative.get('oi_change_24h_pct'))}｜"
-                    f"象限 {html.escape(str(derivative.get('oi_quadrant_4h') or 'n/a'))}/"
-                    f"{html.escape(str(derivative.get('oi_quadrant_24h') or 'n/a'))} "
-                    f"x{unsigned(derivative.get('oi_multiplier'), 1)}｜"
-                    f"Funding 24H {signed(derivative.get('funding_24h_bps'), 1, 'bps')}｜"
-                    f"Basis {signed(derivative.get('basis_rate_bps'), 1, 'bps')}｜"
-                    f"估計進/出滑價 {unsigned(derivative.get('buy_slippage_bps'), 1, 'bps')}/"
-                    f"{unsigned(derivative.get('sell_slippage_bps'), 1, 'bps')}"
-                ),
-                (
-                    f"計畫：進場 <code>{html.escape(str(row.get('entry_zone_low') or 'n/a'))}–"
-                    f"{html.escape(str(row.get('entry_zone_high') or 'n/a'))}</code>｜"
-                    f"初始停損 <code>{html.escape(str(row.get('initial_stop') or 'n/a'))}</code>｜"
-                    f"趨勢失效 <code>{html.escape(str(row.get('trend_invalidation') or 'n/a'))}</code>"
-                ),
-                (
-                    f"模擬撮合：Ask1 <code>{html.escape(str(row.get('open_futures_ask') or 'n/a'))}</code>｜"
-                    f"Fill <code>{html.escape(str(row.get('simulated_entry_price') or 'n/a'))}</code>｜"
-                    f"滑價 {unsigned(row.get('entry_slippage_bps'), 1, 'bps')}｜"
-                    f"{html.escape(str(row.get('entry_slippage_source') or 'n/a'))}"
-                ),
-                (
-                    f"槓桿風控：假設 x{unsigned(row.get('assumed_leverage'), 1)}｜"
-                    f"估算清算價 <code>{html.escape(str(row.get('estimated_liquidation_price') or 'n/a'))}</code>｜"
-                    f"停損距清算 {signed(row.get('stop_to_liquidation_buffer_pct'), 2)}｜"
-                    f"{'✅安全' if true_value(row.get('liquidation_safe')) else '⛔不足'}"
-                ),
-                (
-                    f"模擬部位：有效容許損失 {unsigned(row.get('risk_budget_usdt'), 0, ' USDT')}｜"
-                    f"建議名目 {unsigned(row.get('recommended_notional_usdt'), 0, ' USDT')}｜"
-                    f"數量 <code>{html.escape(str(row.get('recommended_quantity') or 'n/a'))}</code>｜"
-                    f"總風險 x{unsigned(row.get('final_risk_multiplier'), 2)}"
-                ),
-                (
-                    f"組合：群組 {html.escape(str(row.get('correlation_cluster') or 'n/a'))}｜"
-                    f"分配 x{unsigned(row.get('portfolio_adjustment_multiplier'), 2)}｜"
-                    f"停損估損 {unsigned(row.get('estimated_loss_at_stop_usdt'), 0, ' USDT')}"
-                    + (
-                        f"｜{html.escape(portfolio_reason_text(row.get('portfolio_constraint_reasons')))}"
-                        if row.get("portfolio_constraint_reasons")
-                        else ""
-                    )
-                ),
-                (
-                    f"提醒：{html.escape(str(row.get('execution_reasons')))}"
-                    if row.get("execution_reasons")
-                    else "提醒：第二階段合約狀態正常"
-                ),
-                "",
-            ])
-    else:
-        if pending_count:
-            pending_symbols = [
-                str(row.get("symbol"))
-                for row in pending_execution.get("candidates", [])[:10]
-            ]
-            quality_lines.extend([
-                f"目前沒有可立即成交的多單；{pending_count} 檔已進入 15m 觀察，等待價格區間與收盤確認。",
-                "觀察標的：" + "、".join(pending_symbols),
-                "",
-            ])
-            for candidate in pending_execution.get('candidates', [])[:10]:
-                state = candidate.get('lifecycle') or {}
-                quality_lines.append(
-                    f"<code>{html.escape(str(candidate.get('symbol')))}</code>｜"
-                    f"{'潛伏突破' if candidate.get('signal_origin')=='pre_breakout' else '強勢計畫'}｜"
-                    f"{html.escape(str(state.get('signal_state', 'WATCH')))}/"
-                    f"{html.escape(str(state.get('entry_state', 'WAIT')))}｜"
-                    f"計畫區間 {display_price(candidate.get('entry_zone_low'))}–{display_price(candidate.get('entry_zone_high'))}｜"
-                    f"停損 {display_price(candidate.get('initial_stop'))}"
-                )
-            quality_lines.extend([
-                "區間是等待計畫；須有訊號建立後的新 15m 收盤確認。模擬開倉會另發通知。",
-                "到期：" + html.escape(local_time(str(pending_execution.get('expires_utc') or ''))),
-                "",
-            ])
-        else:
-            quality_lines.extend([
-                "今日沒有同時通過市場、趨勢、型態與合約風險的標的，不硬湊多單。",
-                "",
-            ])
-    quality_lines.append("僅供策略研究，不構成投資建議。")
-    quality_message = "\n".join(quality_lines)
-    if len(quality_message) > MAX_TELEGRAM_TEXT:
-        raise TelegramError("優質多單精選訊息超過 Telegram 長度限制")
-    messages.append(quality_message)
-    messages.append(build_watch_message(pre_breakout, pending_execution))
+    messages.extend(build_monitor_summary_messages(
+        entry_screening, metadata, rows, pre_breakout,
+    ))
+    if early_warning is not None:
+        from early_warning import messages as early_messages
+        messages.extend(early_messages(early_warning, observed_at, formal_report=entry_screening))
     return messages
 
 
@@ -814,6 +870,7 @@ def main() -> int:
             args.pre_breakout,
             str(metadata.get("signal_bar_close_utc") or ""),
         )
+        from early_warning import read_json as read_early_warning
         messages = build_messages(
             metadata,
             rows,
@@ -822,7 +879,11 @@ def main() -> int:
             research_status=research_status,
             pending_execution=pending_execution,
             pre_breakout=pre_breakout,
+            early_warning=read_early_warning(args.ranking.parent / 'early_warning.json'),
         )
+        research_message=build_research_summary(args.ranking.parent)
+        if research_message:
+            messages.append(research_message)
         if args.dry_run:
             for index, message in enumerate(messages, start=1):
                 print(f"--- message {index}/{len(messages)} ({len(message)} chars) ---")

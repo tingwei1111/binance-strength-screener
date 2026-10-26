@@ -1,0 +1,34 @@
+[package]
+name = "strategy-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Deterministic entry, lifecycle and execution kernels for the local research pipeline"
+
+[lib]
+name = "_strategy_core"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+extension-module = ["dep:pyo3", "pyo3/extension-module", "pyo3/abi3-py39"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+pyo3 = { version = "=0.30.1", optional = true }
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = "warn"
+

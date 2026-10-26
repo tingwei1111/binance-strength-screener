@@ -47,6 +47,24 @@ def margin_safety(
     taker_fee_rate: float = 0.0004,
     minimum_buffer_pct: float = 0.5,
 ) -> dict[str, Any]:
+    import strategy_core
+    values = dict(entry_price=entry_price, initial_stop=initial_stop, leverage=leverage,
+                  maintenance_margin_rate=maintenance_margin_rate, taker_fee_rate=taker_fee_rate,
+                  minimum_buffer_pct=minimum_buffer_pct)
+    if strategy_core.backend() == 'python':
+        return _margin_safety_python(**values)
+    return strategy_core.call('margin_safety', **values)
+
+
+def _margin_safety_python(
+    entry_price: float,
+    initial_stop: float,
+    *,
+    leverage: float = 1.0,
+    maintenance_margin_rate: float = 0.005,
+    taker_fee_rate: float = 0.0004,
+    minimum_buffer_pct: float = 0.5,
+) -> dict[str, Any]:
     if initial_stop <= 0 or entry_price <= initial_stop:
         raise ValueError("initial_stop must be positive and below entry_price")
     if minimum_buffer_pct < 0:

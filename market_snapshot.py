@@ -25,6 +25,7 @@ def utc_now() -> str:
 
 
 def fetch_json(url: str, *, attempts: int = 4) -> Any:
+    from binance_rate_limit import run_public_curl
     command = [
         "curl", "--fail", "--silent", "--show-error", "--location",
         "--connect-timeout", "5", "--max-time", "20",
@@ -34,7 +35,7 @@ def fetch_json(url: str, *, attempts: int = 4) -> Any:
     ]
     last_error = "unknown error"
     for attempt in range(1, attempts + 1):
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = run_public_curl(command, url, runner=subprocess.run)
         if result.returncode == 0:
             try:
                 return json.loads(result.stdout)

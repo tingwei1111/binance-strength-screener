@@ -1,0 +1,145 @@
+//@version=6
+// RSI/BB entry idea by ChartArt; research extension of Ting v2 cost-gate model.
+// Private research: no demonstrated future edge; standard 15m USDT linear charts only.
+strategy("Ting Integrated 15m v3 - Exit Risk Lab", shorttitle="Ting 15m v3", overlay=true, initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.05, slippage=10, margin_long=100, margin_short=100, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false, use_bar_magnifier=true, max_bars_back=5000)
+trial = input.int(3, "Trial: 0 Base / 1 Fail / 2 Stale / 3 Protect / 4 Risk / 5 All / 6 Custom", minval=0, maxval=6)
+window = input.int(3, "Window: 0 Train / 1 Later / 2 Frozen all / 3 Ongoing / 4 Forward only", minval=0, maxval=4)
+customFail = input.bool(false, "Custom: failed recovery exit")
+customStale = input.bool(false, "Custom: stagnant trade exit")
+customProtect = input.bool(true, "Custom: profit protection")
+customRisk = input.bool(true, "Custom: risk-based size")
+useFail = trial == 1 or trial == 5 or (trial == 6 and customFail)
+useStale = trial == 2 or trial == 5 or (trial == 6 and customStale)
+useProtect = trial == 3 or trial == 5 or (trial == 6 and customProtect)
+useRisk = trial == 4 or trial == 5 or (trial == 6 and customRisk)
+atrLen = input.int(14, "ATR length", minval=1)
+stopMult = input.float(2.0, "Initial stop ATR", minval=0.5, step=0.5)
+rr = input.float(2.0, "Target R", minval=0.5, step=0.5)
+maxHold = input.int(96, "Maximum holding bars", minval=1)
+maxStopPct = input.float(8.0, "Maximum initial stop distance %", minval=0.1)
+staleBars = input.int(12, "Stale exit after completed bars", minval=1)
+staleMfe = input.float(0.5, "Stale: minimum MFE in R", minval=0.1, step=0.1)
+protectR = input.float(1.5, "Protect after MFE in R", minval=0.1, step=0.1)
+riskPct = input.float(0.1, "Risk budget % of equity incl estimated costs", minval=0.01, maxval=1, step=0.01)
+capPct = input.float(10, "Risk-size notional cap % at signal estimate", minval=1, maxval=10)
+showDiag = input.bool(true, "Show trade diagnostics")
+// Gate/risk/protection estimates use the baseline 0.05% per side and 10 ticks.
+// They deliberately stay fixed when Properties slippage is raised for stress tests.
+fee = 0.0005
+slip = 10 * syminfo.mintick
+start = timestamp("01 Feb 2026 00:00 +0000")
+split = timestamp("01 Aug 2026 00:00 +0000")
+finish = timestamp("08 Sep 2026 11:00 +0000")
+forward = timestamp("09 Sep 2026 00:00 +0000")
+fromTime = window == 1 ? split : window == 4 ? forward : start
+toTime = window == 0 ? split : window >= 3 ? timestamp("01 Jan 2099 00:00 +0000") : finish
+inWindow = time >= fromTime and time_close < toTime
+if timeframe.in_seconds() != 900
+    runtime.error("Use a standard 15-minute USDT linear chart.")
+s160 = ta.sma(close, 160)
+rsi = ta.rsi(close, 6)
+basis = ta.sma(close, 200)
+dev = 2.0 * ta.stdev(close, 200)
+lower = basis - dev
+upper = basis + dev
+rsiUp = ta.crossover(rsi, 50)
+rsiDown = ta.crossunder(rsi, 50)
+bbUp = ta.crossover(close, lower)
+bbDown = ta.crossunder(close, upper)
+atr = ta.atr(atrLen)
+stopTicksNow = math.max(1, int(math.ceil(atr * stopMult / syminfo.mintick)))
+distanceNow = stopTicksNow * syminfo.mintick
+costDistance = close * 0.001 + 20 * syminfo.mintick
+costOk = distanceNow >= 3 * costDistance
+stopPct = distanceNow / close * 100
+var int riskTicks = na
+var int signalBar = na
+var int lastExitBar = na
+var float peak = na
+var bool protected = false
+var float activeStop = na
+var float activeTarget = na
+var float sumMfe = 0.0
+var float sumMae = 0.0
+var float sumBars = 0.0
+var float lastMfe = na
+var float lastMae = na
+var float lastBars = na
+var int givebacks = 0
+newClosed = strategy.closedtrades > nz(strategy.closedtrades[1])
+if newClosed
+    lastExitBar := bar_index
+    n = strategy.closedtrades - 1
+    cashR = riskTicks * syminfo.mintick * math.abs(strategy.closedtrades.size(n)) * syminfo.pointvalue
+    lastMfe := cashR > 0 ? strategy.closedtrades.max_runup(n) / cashR : na
+    lastMae := cashR > 0 ? strategy.closedtrades.max_drawdown(n) / cashR : na
+    lastBars := strategy.closedtrades.exit_bar_index(n) - strategy.closedtrades.entry_bar_index(n) + 1
+    sumMfe += nz(lastMfe)
+    sumMae += nz(lastMae)
+    sumBars += lastBars
+    if strategy.closedtrades.profit(n) < 0 and lastMfe >= 0.5
+        givebacks += 1
+if strategy.position_size == 0
+    peak := na
+    protected := false
+    activeStop := na
+    activeTarget := na
+cooldownOk = na(lastExitBar) or bar_index - lastExitBar > 4
+// The risk budget sizes DOWN from the original 10% cap; not a guaranteed loss cap.
+unitRisk = (distanceNow + costDistance) * syminfo.pointvalue
+estEntry = close + slip
+rawQty = math.min(strategy.equity * riskPct / 100 / unitRisk, strategy.equity * capPct / 100 / (estEntry * syminfo.pointvalue))
+riskQty = math.floor(rawQty / syminfo.mincontract) * syminfo.mincontract
+if barstate.isconfirmed and inWindow and strategy.position_size == 0 and cooldownOk and rsiUp and bbUp and costOk and stopPct <= maxStopPct and not na(s160) and strategy.equity > 0 and (not useRisk or riskQty >= syminfo.mincontract)
+    riskTicks := stopTicksNow
+    signalBar := bar_index
+    strategy.entry("L", strategy.long, qty=useRisk ? riskQty : na)
+    strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * rr)))
+if strategy.position_size > 0
+    entryPrice = strategy.position_avg_price
+    distance = riskTicks * syminfo.mintick
+    peak := math.max(nz(peak, entryPrice), high)
+    mfe = (peak - entryPrice) / distance
+    heldBars = bar_index - strategy.opentrades.entry_bar_index(0) + 1
+    // A confirmed high can only adjust the stop for the NEXT available tick.
+    if barstate.isconfirmed and useProtect and mfe >= protectR
+        protected := true
+    // Solve (stop-slip)*(1-fee) - entry*(1+fee) = 0, then round up.
+    breakEven = math.ceil((entryPrice * (1 + fee) / (1 - fee) + slip) / syminfo.mintick) * syminfo.mintick
+    activeStop := protected ? math.max(entryPrice - distance, breakEven) : entryPrice - distance
+    activeTarget := entryPrice + int(math.round(riskTicks * rr)) * syminfo.mintick
+    if protected
+        strategy.exit("ATR bracket", "L", stop=activeStop, limit=activeTarget)
+    else
+        strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * rr)))
+    failed = useFail and close < lower
+    stale = useStale and heldBars >= staleBars and mfe < staleMfe
+    thesisExit = rsiDown and bbDown
+    timedOut = bar_index - signalBar >= maxHold
+    if barstate.isconfirmed and (failed or stale or thesisExit or timedOut)
+        strategy.close("L", comment=failed ? "Failed recovery" : stale ? "Stale exit" : timedOut ? "Time exit" : "Thesis exit")
+if time_close >= toTime and strategy.position_size != 0
+    strategy.close_all(comment="Window end", immediately=true)
+plot(activeStop, "Active stop", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(activeTarget, "Fixed target", color=color.green, style=plot.style_linebr, linewidth=2)
+plot(newClosed ? lastMfe : na, "Closed trade MFE R", display=display.data_window)
+plot(newClosed ? lastMae : na, "Closed trade MAE R", display=display.data_window)
+plot(newClosed ? lastBars : na, "Closed trade duration bars", display=display.data_window)
+var table stats = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 15))
+if barstate.islastconfirmedhistory or barstate.islast
+    table.cell(stats, 0, 0, "研究版：未驗證", text_color=color.white, bgcolor=color.orange)
+    table.cell(stats, 1, 0, "Trial " + str.tostring(trial), text_color=color.white, bgcolor=color.orange)
+    if showDiag
+        count = strategy.closedtrades
+        table.cell(stats, 0, 1, "已平倉筆數", text_color=color.white)
+        table.cell(stats, 1, 1, str.tostring(count), text_color=color.white)
+        table.cell(stats, 0, 2, "平均 MFE / MAE (R)", text_color=color.white)
+        table.cell(stats, 1, 2, count > 0 ? str.tostring(sumMfe / count, "#.##") + " / " + str.tostring(sumMae / count, "#.##") : "無交易", text_color=color.white)
+        table.cell(stats, 0, 3, "平均持倉棒數", text_color=color.white)
+        table.cell(stats, 1, 3, count > 0 ? str.tostring(sumBars / count, "#.##") : "—", text_color=color.white)
+        table.cell(stats, 0, 4, "曾達0.5R後虧損", text_color=color.white)
+        table.cell(stats, 1, 4, str.tostring(givebacks), text_color=color.white)
+        table.cell(stats, 0, 5, "失效/時間/保護/風險", text_color=color.white)
+        table.cell(stats, 1, 5, str.tostring(useFail) + "/" + str.tostring(useStale) + "/" + str.tostring(useProtect) + "/" + str.tostring(useRisk), text_color=color.white)
+        table.cell(stats, 0, 6, "成本估計固定10ticks", text_color=color.white)
+        table.cell(stats, 1, 6, "PF需通過壓力檢查", text_color=color.white)

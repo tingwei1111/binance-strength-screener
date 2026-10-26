@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from pending_execution import evaluate_pending_candidate, watch_pending, closed_15m_confirmation, reconcile_ready_positions
+from pending_execution import evaluate_pending_candidate, watch_pending, closed_15m_confirmation
 from signal_lifecycle import Signal, EntryState, expire
 from tests import test_execution_watcher as fixtures
 
@@ -59,28 +59,6 @@ class StatefulEngineTests(unittest.TestCase):
             row = result['candidates'][0]
             self.assertEqual(row['status'], 'EXPIRED')
             self.assertEqual(row['lifecycle']['entry_state'], 'MISSED')
-
-    def test_two_ready_candidates_get_separate_receipts(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            ready = []
-            for symbol in ('AAAUSDT', 'BBBUSDT'):
-                row = self.fixture.candidate(symbol=symbol, candidate_id=symbol, lifecycle=asdict(self.signal(symbol)))
-                ready.append(self.evaluate(row))
-            ranking = root/'ranking.json'
-            ranking.write_text(json.dumps({'metadata':{'market_regime':{'state':'risk_on'}}, 'ranking':[
-                dict(row, strength_score=2, close=100, ema20=95, atr14=2, alpha_raw_pct=3)
-                for row in ready]}))
-            derivatives = root/'derivatives.json'
-            derivatives.write_text(json.dumps({'symbols':[]}))
-            payload = {'checked_utc':self.now.isoformat(), 'candidates':ready}
-            result = reconcile_ready_positions(payload, strict=False, ranking_path=ranking, derivatives_path=derivatives,
-                                               database_path=root/'research.sqlite3', output_path=root/'positions.json')
-            self.assertEqual(result['counts']['open'], 2)
-            self.assertEqual([r['lifecycle']['order_state'] for r in ready], ['FILLED','FILLED'])
-            self.assertEqual([r['status'] for r in ready], ['ENTERED','ENTERED'])
-            self.assertIsNone(reconcile_ready_positions(payload, strict=False, ranking_path=ranking, derivatives_path=derivatives,
-                                                       database_path=root/'research.sqlite3', output_path=root/'positions.json'))
 
     def test_entered_does_not_expire(self):
         from dataclasses import replace

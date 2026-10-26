@@ -59,6 +59,16 @@ def validate_depth(depth: dict, at: datetime, *, after_ms: int | None = None) ->
 
 
 def quantity_fill(depth: dict, quantity: float, side: str) -> dict:
+    import strategy_core
+    if strategy_core.backend() == 'python':
+        return _quantity_fill_python(depth, quantity, side)
+    try:
+        return strategy_core.call('quantity_fill', depth=depth, quantity=quantity, side=side)
+    except ValueError as error:
+        raise QuoteError(str(error)) from error
+
+
+def _quantity_fill_python(depth: dict, quantity: float, side: str) -> dict:
     """Fill an exact base quantity; insufficient depth never implies a fill."""
     if side not in ('BUY', 'SELL') or finite(quantity) is None or quantity <= 0:
         raise QuoteError('INVALID_FILL_REQUEST')

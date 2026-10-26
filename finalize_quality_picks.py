@@ -9,9 +9,10 @@ reference risk plan separately.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from pathlib import Path
 from typing import Any
@@ -631,6 +632,8 @@ def finalize_quality_picks(
             "ranking_strategy_config_hash": prior_versions.get(
                 "strategy_config_hash"
             ),
+            "entry_timing_policy": "timing-v3: fixed zones and stop; closed confirmation held under level/freshness checks for <60m; one reapproved PULLBACK rollover, maximum original signal+8h",
+            "liquidity_ranking_policy": "full-universe primary; liquid-universe robust ranking comparison only",
             "risk_plan": metadata["risk_plan"],
             "portfolio_risk_limits": {
                 "portfolio_notional_cap_usdt": portfolio_notional_cap_usdt,
@@ -652,6 +655,10 @@ def parse_args() -> argparse.Namespace:
         "--enrichment", type=Path, default=Path("data/binance_derivatives_top50.json")
     )
     parser.add_argument("--output-dir", type=Path, default=Path("data"))
+    parser.add_argument("--previous-pending", type=Path,
+                        help="Previous committed pending state, used only for bounded v3 rollover.")
+    parser.add_argument("--previous-commit", type=Path,
+                        help="Publication receipt belonging to --previous-pending.")
     parser.add_argument("--risk-budget-usdt", type=float, default=DEFAULT_RISK_BUDGET_USDT)
     parser.add_argument("--target-notional-usdt", type=float, default=10_000.0)
     parser.add_argument(
@@ -681,6 +688,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--maintenance-margin-rate", type=float, default=0.005)
     parser.add_argument("--minimum-liquidation-buffer-pct", type=float, default=0.5)
     return parser.parse_args()
+
+
+def load_rollover_source(pending_path: Path | None, commit_path: Path | None) -> tuple[dict[str, Any] | None, str]:
+    """A missing or mismatched publication can never extend a plan's life."""
+    if pending_path is None and commit_path is None:
+        return None, "NO_PREVIOUS_PUBLICATION"
+    if pending_path is None or commit_path is None:
+        return None, "PREVIOUS_PUBLICATION_INCOMPLETE"
+    try:
+        pending_bytes = pending_path.read_bytes()
+        previous = json.loads(pending_bytes)
+        commit = json.loads(commit_path.read_text(encoding="utf-8"))
+        artifact = commit.get('artifacts', {}).get(PENDING_STATE_FILE, {})
+        if (commit.get('status') != 'committed'
+                or not previous.get("execution_id") or previous["execution_id"] != commit.get("execution_id")
+                or not previous.get('signal_bar_close_utc')
+                or previous['signal_bar_close_utc'] != commit.get('signal_bar_close_utc')
+                or not previous.get('strategy_versions')
+                or previous['strategy_versions'] != commit.get('versions')
+                or artifact.get('bytes') != len(pending_bytes)
+                or artifact.get('sha256') != hashlib.sha256(pending_bytes).hexdigest()):
+            return None, "PREVIOUS_PUBLICATION_MISMATCH"
+        return previous, "PREVIOUS_PUBLICATION_VERIFIED"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None, "PREVIOUS_PUBLICATION_UNAVAILABLE"
 
 
 def main() -> int:
@@ -720,6 +752,8 @@ def main() -> int:
         maintenance_margin_rate=args.maintenance_margin_rate,
         minimum_liquidation_buffer_pct=args.minimum_liquidation_buffer_pct,
     )
+    from entry_timing import add_rank_history
+    add_rank_history(rows, metadata, Path(__file__).parent / 'data' / 'binance_research.sqlite3')
     pending = arm_candidates(
         metadata,
         rows,
@@ -728,14 +762,33 @@ def main() -> int:
     _, watchlist = build_watchlist({"metadata": metadata, "ranking": rows})
     from pending_execution import merge_pre_breakout
     pending = merge_pre_breakout(metadata, rows, watchlist, pending)
-    from strategy_diagnostics import screening_report
+    from plan_rollover import roll_forward_pending
+    previous, source_status = load_rollover_source(args.previous_pending, args.previous_commit)
+    if previous is not None:
+        pending = roll_forward_pending(previous, pending, rows=rows,
+                                       now=datetime.now(timezone.utc))
+        from pending_execution import size_rollover_reference
+        for candidate in pending['candidates']:
+            if candidate.get('rollover'):
+                size_rollover_reference(candidate)
+    pending['rollover_source_status'] = source_status
+    from liquidity_ranking import compare_liquidity_ranking
+    comparison = compare_liquidity_ranking(rows)
+    metadata['liquidity_ranking_comparison'] = comparison['metadata']
+    comparisons = {item['symbol']: item for item in comparison['rows']}
+    for row in rows:
+        row['liquidity_comparison'] = comparisons[row['symbol']]
+    from strategy_diagnostics import build_entry_screening, screening_report
     metadata['selection_diagnostics'] = screening_report(rows, pending)
+    pending['entry_screening'] = build_entry_screening(metadata, pending)
     metadata["pending_execution"] = {
         "state": pending.get("status"),
         "candidate_count": pending.get("candidate_count", 0),
         "expires_utc": pending.get("expires_utc"),
         "state_file": PENDING_STATE_FILE,
         "watch_interval": "15m",
+        "rollover_source_status": source_status,
+        "rollover_diagnostics": pending.get("rollover_diagnostics", []),
     }
     write_outputs(args.output_dir, metadata, rows)
     # The watchlist is produced after derivative enrichment/finalization so it

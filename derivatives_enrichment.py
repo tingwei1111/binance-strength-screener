@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+from binance_history_cache import FOUR_HOURS_MS, fetch_closed_klines, fetch_published_funding
+from binance_rate_limit import BinanceBudgetError, BinanceRateLimitError, RateLimitStateError
 from execution_model import model_long_entry, model_long_exit
 from oi_price_analyzer import (
     aligned_price_changes,
@@ -161,6 +163,7 @@ def fetch_json(
     validator: Callable[[Any], Any] | None = None,
 ) -> Any:
     """Fetch public Binance JSON using curl and bounded exponential backoff."""
+    from binance_rate_limit import run_public_curl
     command = [
         "curl",
         "--fail",
@@ -179,7 +182,7 @@ def fetch_json(
     ]
     last_error = "unknown error"
     for attempt in range(1, attempts + 1):
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = run_public_curl(command, url, runner=subprocess.run)
         if result.returncode == 0:
             try:
                 payload = json.loads(result.stdout)
@@ -458,17 +461,15 @@ def normalize_futures_price_history(
 def fetch_futures_price_history(
     symbol: str, *, observed_ms: int, limit: int = HISTORY_LIMIT
 ) -> list[dict[str, Any]]:
-    payload = fetch_json(
-        futures_url(
-            "/fapi/v1/klines",
-            symbol=symbol,
-            interval=HISTORY_PERIOD,
-            endTime=observed_ms,
-            limit=limit,
-        ),
-        validator=lambda value: value
-        if isinstance(value, list)
-        else (_ for _ in ()).throw(ValueError("futures klines expected an array")),
+    if not 1 <= limit <= 1500:
+        raise ValueError("futures history limit must be between 1 and 1500")
+    # The original latest-LIMIT request includes the current unfinished bar.
+    # Keep that same time window while fetching only missing, closed cells.
+    end_ms = observed_ms // FOUR_HOURS_MS * FOUR_HOURS_MS
+    start_ms = max(0, end_ms - (limit - 1) * FOUR_HOURS_MS)
+    payload = fetch_closed_klines(
+        symbol, interval=HISTORY_PERIOD, start_ms=start_ms, end_ms=end_ms,
+        fetch=fetch_json, make_url=futures_url,
     )
     return normalize_futures_price_history(payload, observed_ms=observed_ms)
 
@@ -490,15 +491,9 @@ def fetch_basis_history(symbol: str, *, limit: int = HISTORY_LIMIT) -> list[dict
 def fetch_funding_history(
     symbol: str, *, start_ms: int, end_ms: int
 ) -> list[dict[str, Any]]:
-    payload = fetch_json(
-        futures_url(
-            "/fapi/v1/fundingRate",
-            symbol=symbol,
-            startTime=start_ms,
-            endTime=end_ms,
-            limit=1000,
-        ),
-        validator=lambda value: require_object_rows(value, endpoint="fundingRate"),
+    payload = fetch_published_funding(
+        symbol, start_ms=start_ms, end_ms=end_ms,
+        fetch=fetch_json, make_url=futures_url,
     )
     return normalize_funding_history(payload)
 
@@ -599,6 +594,8 @@ def enrich_symbol(
             else:
                 depth = result
                 depth_observed_utc = datetime.now(timezone.utc).isoformat()
+        except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+            raise  # Defer the whole run; never publish a cooldown as partial data.
         except Exception as exc:  # One unavailable endpoint must not discard the report.
             errors[name] = str(exc)
 
@@ -614,6 +611,8 @@ def enrich_symbol(
                 and float(latest[3]) > float(previous[3])
                 and float(latest[4]) > float(previous[2])
             )
+    except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+        raise
     except Exception:
         errors["entry_15m"] = "confirmation unavailable"
     oi_metrics = compute_oi_metrics(oi_history)
@@ -798,6 +797,10 @@ def collect_enrichment(
             symbol = futures[future]
             try:
                 rows.append(future.result())
+            except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+                for pending in futures:
+                    pending.cancel()
+                raise
             except Exception as exc:
                 print(f"warning: derivative enrichment unavailable for {symbol}: {exc}", file=sys.stderr)
                 rank_row = next(row for row in rank_rows if row["symbol"] == symbol)

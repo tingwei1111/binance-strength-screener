@@ -8,6 +8,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from typing import Any
 
 from healthcheck import PingState, ping_healthcheck
 from pending_execution import PENDING_STATE_FILE
+from scheduler_recovery import PipelineRateLimited
 from pipeline_utils import (
     DATA_SCHEMA_VERSION,
     PipelineBusyError,
@@ -213,6 +215,7 @@ def archive_outputs(
     output_dir: Path,
     *,
     metadata: dict[str, Any],
+    extra_files: dict[str, Path] | None = None,
 ) -> Path:
     """Atomically create one read-only, never-overwritten run archive."""
     execution_id = str(metadata.get("execution_id") or "").strip()
@@ -235,8 +238,12 @@ def archive_outputs(
     temporary_dir = Path(tempfile.mkdtemp(prefix=".archive-", dir=parent))
     try:
         artifacts: dict[str, dict[str, Any]] = {}
-        for name in PUBLISHED_FILES:
-            source = staging_dir / name
+        sources = {name: staging_dir / name for name in PUBLISHED_FILES}
+        for name, source in (extra_files or {}).items():
+            if Path(name).name != name or name in sources or name == "manifest.json":
+                raise PipelineError("invalid additional archive artifact")
+            sources[name] = source
+        for name, source in sources.items():
             destination = temporary_dir / name
             atomic_write_bytes(destination, source.read_bytes())
             artifacts[name] = {
@@ -266,6 +273,40 @@ def archive_outputs(
     return final_dir
 
 
+def request_deferral_from_stderr(stderr: str) -> PipelineRateLimited | None:
+    """Decode only the failing child's terminal request-error marker.
+
+    Earlier warnings or an unrelated shared cooldown cannot relabel an ordinary
+    failure. HTTP deferrals must also match a persisted shared host deadline.
+    """
+    lines = stderr.rstrip().splitlines()
+    if not lines:
+        return None
+    terminal = lines[-1].strip()
+    http = re.fullmatch(
+        r'(?:[\w.]+: )?BINANCE_COOLDOWN_HTTP_(418|429) host=(\S+) '
+        r'retry_after=([\d.]+)s retry_at=([\d.]+)', terminal)
+    if http:
+        from binance_rate_limit import cooldown_snapshot
+        status, host, _, retry_at = http.groups()
+        retry_at = float(retry_at)
+        entry = cooldown_snapshot().get(host, {})
+        if (entry.get('status') not in (418, 429)
+                or entry.get('retry_at', 0) + 0.002 < retry_at):
+            return None
+        return PipelineRateLimited(host, entry['status'], entry['retry_at'])
+    budget = re.fullmatch(
+        r'(?:[\w.]+: )?BINANCE_BUDGET_WAIT host=(\S+) reason=(\S+) '
+        r'retry_after=([\d.]+)s retry_at=([\d.]+)', terminal)
+    if budget:
+        host, reason, _, retry_at = budget.groups()
+        if reason not in {'weight_1m', 'raw_1m', 'funding_5m',
+                          'statistics_5m', 'concurrency'}:
+            return None
+        return PipelineRateLimited(host, 0, float(retry_at), reason='local_budget')
+    return None
+
+
 def run_command(command: list[str]) -> str:
     result = subprocess.run(
         command,
@@ -278,6 +319,9 @@ def run_command(command: list[str]) -> str:
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
     if result.returncode != 0:
+        deferred = request_deferral_from_stderr(result.stderr or '')
+        if deferred is not None:
+            raise deferred
         raise PipelineError(
             f"command failed ({result.returncode}): {' '.join(command[:2])}"
         )
@@ -294,6 +338,30 @@ def validate_derivative_coverage(
             f"({coverage:.2%}) is below {minimum_ratio:.0%}"
         )
     return coverage
+
+
+def valid_initial_pending_candidate(row: dict[str, Any]) -> bool:
+    """Accept fresh plans or an audited, bounded v3 child; never publish READY."""
+    if row.get("execution_ready") is True or int(row.get("strength_rank") or 999999) > 50:
+        return False
+    plan = row.get("timing_plan") or {}
+    from plan_rollover import validate_rollover_candidate
+    try:
+        if not validate_rollover_candidate(row):
+            return False
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+    if plan.get("timing_version") in {"timing-v2", "timing-v3"}:
+        mode = plan.get("entry_mode")
+        if mode == "OBSERVE":
+            return row.get("status") == "OBSERVING" and row.get("entry_status") == "observation_only"
+        return (mode in {"PULLBACK", "BREAKOUT"}
+                and plan.get("prepared_" + mode.lower()) is True
+                and row.get("status") == "PENDING"
+                and row.get("entry_status") == "waiting_timing_trigger")
+    return row.get("status") == "PENDING" and row.get("entry_status") in {
+        "waiting_pullback", "waiting_15m_confirmation", "waiting_entry_zone",
+    }
 
 
 def validate_pipeline_outputs(
@@ -514,14 +582,7 @@ def validate_pipeline_outputs(
     invalid_pending = [
         str(row.get("symbol"))
         for row in pending_rows
-        if row.get("status") != "PENDING"
-        or row.get("execution_ready") is True
-        or row.get("entry_status") not in {
-            "waiting_pullback",
-            "waiting_15m_confirmation",
-            "waiting_entry_zone",
-        }
-        or int(row.get("strength_rank") or 999999) > 50
+        if not valid_initial_pending_candidate(row)
     ]
     if invalid_pending:
         raise PipelineError(
@@ -752,9 +813,11 @@ def read_last_success(status_path: Path) -> str | None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--execution-id", help="Optional UUID assigned by the invoking scheduler.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--skip-telegram", action="store_true")
     parser.add_argument("--skip-outcomes", action="store_true")
+    parser.add_argument("--skip-research", action="store_true", help="Do not enqueue post-commit research work.")
     parser.add_argument(
         "--disable-healthcheck",
         action="store_true",
@@ -820,12 +883,12 @@ def main() -> int:
     lock_path = output_dir / ".daily_pipeline.lock"
     status_path = output_dir / "daily_pipeline_status.json"
     started_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    execution_id = str(uuid.uuid4())
+    supplied_execution_id = getattr(args, 'execution_id', None)
+    execution_id = str(uuid.UUID(supplied_execution_id)) if supplied_execution_id else str(uuid.uuid4())
     last_success = read_last_success(status_path)
     archive_dir: Path | None = None
     data_commit: dict[str, Any] | None = None
     research_status: dict[str, Any] = {"status": "skipped"}
-    position_status: dict[str, Any] = {"status": "skipped"}
     healthcheck_enabled = not args.disable_healthcheck and not args.dry_run
     start_ping = (
         ping_healthcheck(PingState.START)
@@ -919,6 +982,11 @@ def main() -> int:
                     finalize_command.extend(
                         ["--expected-local-time", args.expected_local_time]
                     )
+                previous_pending = output_dir / PENDING_STATE_FILE
+                previous_commit = output_dir / CURRENT_COMMIT_FILE
+                if previous_pending.exists() and previous_commit.exists():
+                    finalize_command.extend(["--previous-pending", str(previous_pending),
+                                             "--previous-commit", str(previous_commit)])
                 run_command(finalize_command)
                 summary = validate_pipeline_outputs(
                     staging_dir,
@@ -954,161 +1022,76 @@ def main() -> int:
                         encoding="utf-8"
                     )
                 )["metadata"]
+                from pipeline_postprocess import SNAPSHOT_EXTRAS, activate_job, prepare_job
+                extras = {DERIVATIVE_HISTORY_FILE: staging_dir / DERIVATIVE_HISTORY_FILE}
+                extras.update({name: output_dir / name for name in SNAPSHOT_EXTRAS
+                               if (output_dir / name).is_file()})
                 archive_dir = archive_outputs(
-                    staging_dir,
-                    output_dir,
-                    metadata=ranking_metadata,
+                    staging_dir, output_dir, metadata=ranking_metadata, extra_files=extras,
                 )
-                data_commit = publish_outputs(
-                    staging_dir,
-                    output_dir,
-                    metadata=ranking_metadata,
+                # Persist postprocess intent before advertising the new commit.
+                # Recovery only activates this intent after matching data_commit.
+                prepare_job(
+                    output_dir, archive_dir, metadata=ranking_metadata,
+                    config_path=args.config, skip_telegram=args.skip_telegram,
+                    skip_research=args.skip_research, skip_outcomes=args.skip_outcomes,
+                    round_trip_fee_bps=args.round_trip_fee_bps,
+                    default_round_trip_slippage_bps=args.default_round_trip_slippage_bps,
+                    min_outcomes_per_horizon=args.min_outcomes_per_horizon,
+                    pipeline_summary=summary, started_utc=started_utc,
                 )
-
-                try:
-                    research_command = [
-                        sys.executable,
-                        str(PROJECT_DIR / "research_store.py"),
-                        "--ranking",
-                        str(staging_dir / "binance_strength_ranking.json"),
-                        "--enrichment",
-                        str(staging_dir / "binance_derivatives_top50.json"),
-                        "--history",
-                        str(staging_dir / DERIVATIVE_HISTORY_FILE),
-                        "--ranking-source",
-                        str(archive_dir / "binance_strength_ranking.json"),
-                        "--database",
-                        str(output_dir / "binance_research.sqlite3"),
-                        "--status-file",
-                        str(output_dir / "research_update_status.json"),
-                        "--round-trip-fee-bps",
-                        str(args.round_trip_fee_bps),
-                        "--default-round-trip-slippage-bps",
-                        str(args.default_round_trip_slippage_bps),
-                        "--min-outcomes-per-horizon",
-                        str(args.min_outcomes_per_horizon),
-                    ]
-                    if args.skip_outcomes:
-                        research_command.append("--skip-outcomes")
-                    run_command(research_command)
-                    research_status = json.loads(
-                        (output_dir / "research_update_status.json").read_text(
-                            encoding="utf-8"
-                        )
-                    )
-                    run_command([
-                        sys.executable,
-                        str(PROJECT_DIR / "position_manager.py"),
-                        "--database",
-                        str(output_dir / "binance_research.sqlite3"),
-                        "--ranking",
-                        str(output_dir / "binance_strength_ranking.json"),
-                        "--derivatives",
-                        str(output_dir / "binance_derivatives_top50.json"),
-                        "--output",
-                        str(output_dir / "position_state.json"),
-                    ])
-                    position_status = json.loads(
-                        (output_dir / "position_state.json").read_text(encoding="utf-8")
-                    )
-                    run_command([
-                        sys.executable,
-                        str(PROJECT_DIR / "evaluate_shadow_cvd.py"),
-                        "--database",
-                        str(output_dir / "binance_research.sqlite3"),
-                        "--output",
-                        str(output_dir / "shadow_cvd_ic_report.json"),
-                    ])
-                except (PipelineError, OSError, json.JSONDecodeError) as exc:
-                    # The report and immutable archive are already valid. Preserve
-                    # them while surfacing the research-ledger warning in status.
-                    research_status = {"status": "failed", "error": str(exc)}
-
-            telegram_status = "skipped"
-            telegram_error: str | None = None
-            if args.config.exists() and not args.skip_telegram:
-                try:
-                    run_command([
-                        sys.executable,
-                        str(PROJECT_DIR / "telegram_delivery.py"),
-                        "--config",
-                        str(args.config),
-                        "--ranking",
-                        str(output_dir / "binance_strength_ranking.csv"),
-                        "--metadata",
-                        str(output_dir / "binance_strength_ranking.json"),
-                        "--derivatives",
-                        str(output_dir / "binance_derivatives_top50.json"),
-                        "--tradingview-file",
-                        str(output_dir / "tradingview_strength_top50.txt"),
-                        "--pending",
-                        str(output_dir / "pending_execution.json"),
-                        "--pre-breakout",
-                        str(output_dir / "binance_pre_breakout_watchlist.json"),
-                        "--pre-breakout-file",
-                        str(output_dir / "tradingview_pre_breakout_top5.txt"),
-                        "--research-status",
-                        str(output_dir / "research_update_status.json"),
-                        "--state-file",
-                        str(output_dir / "telegram_delivery_state.json"),
-                    ])
-                    telegram_status = "delivered_or_already_complete"
-                except (PipelineError, OSError) as exc:
-                    # Data is already committed and remains valid.  Telegram is
-                    # an independently retryable delivery boundary.
-                    telegram_status = "failed"
-                    telegram_error = str(exc)
+                data_commit = publish_outputs(staging_dir, output_dir, metadata=ranking_metadata)
+                activate_job(output_dir, execution_id, data_commit, publication_lock_held=True)
 
             completed_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            delivery_ok = telegram_status != "failed"
-            success_ping = (
-                ping_healthcheck(PingState.SUCCESS)
-                if healthcheck_enabled and delivery_ok
-                else None
-            )
-            failure_ping = (
-                ping_healthcheck(PingState.FAILURE)
-                if healthcheck_enabled and not delivery_ok
-                else None
-            )
-            pipeline_status = "success" if delivery_ok else "degraded"
             atomic_write_json(status_path, {
-                "status": pipeline_status,
-                "started_utc": started_utc,
-                "completed_utc": completed_utc,
-                "last_success_utc": completed_utc,
-                "data_commit": data_commit,
-                "data_commit_status": "committed" if data_commit else "unknown",
-                "telegram": telegram_status,
-                "telegram_error": telegram_error,
-                "research": research_status,
-                "positions": position_status.get("counts", position_status),
-                "healthcheck": {
-                    "status": (
-                        "disabled" if not healthcheck_enabled
-                        else "failed" if failure_ping and failure_ping.attempted and not failure_ping.delivered
-                        else "failed" if not delivery_ok
-                        else "not_configured" if not success_ping or not success_ping.attempted
-                        else "success" if success_ping.delivered else "failed"
-                    ),
-                    "enabled": healthcheck_enabled,
-                    "start_delivered": bool(start_ping and start_ping.delivered),
-                    "success_delivered": bool(success_ping and success_ping.delivered),
-                    "success_error": success_ping.error if success_ping else None,
-                    "failure_delivered": bool(failure_ping and failure_ping.delivered),
-                    "failure_error": failure_ping.error if failure_ping else None,
-                },
-                "archive_dir": str(archive_dir) if archive_dir else None,
-                **summary,
+                "status": "success", "success_scope": "data_commit",
+                "started_utc": started_utc, "completed_utc": completed_utc,
+                "last_success_utc": completed_utc, "data_commit": data_commit,
+                "data_commit_status": "committed",
+                "telegram": "skipped" if args.skip_telegram or not args.config.exists() else "pending",
+                "telegram_error": None,
+                "research": {"status": "skipped" if args.skip_research else "pending"},
+                "healthcheck": {"status": "pending" if healthcheck_enabled else "disabled",
+                                "enabled": healthcheck_enabled,
+                                "scope": "data_commit", "start_delivered": bool(start_ping and start_ping.delivered)},
+                "archive_dir": str(archive_dir), **summary,
             })
-            print(f"pipeline complete: {json.dumps(summary, ensure_ascii=False)}")
-            return 0 if delivery_ok else 1
+        # The market-data lock is released before any post-commit network work.
+        # A notification failure is durable pending work, never a failed scan.
+        from pipeline_postprocess import recover_postprocess
+        recover_postprocess(output_dir, phase="telegram", execution_id=execution_id)
+        success_ping = ping_healthcheck(PingState.SUCCESS) if healthcheck_enabled else None
+        try:
+            with exclusive_lock(lock_path):
+                current_status = json.loads(status_path.read_text())
+                if current_status.get("execution_id") == execution_id:
+                    current_status["healthcheck"] = {
+                        "status": ("disabled" if not healthcheck_enabled else
+                                   "not_configured" if not success_ping or not success_ping.attempted else
+                                   "success" if success_ping.delivered else "failed"),
+                        "enabled": healthcheck_enabled, "scope": "data_commit",
+                        "start_delivered": bool(start_ping and start_ping.delivered),
+                        "success_delivered": bool(success_ping and success_ping.delivered),
+                        "success_error": success_ping.error if success_ping else None,
+                    }
+                    atomic_write_json(status_path, current_status)
+        except PipelineBusyError:
+            pass
+        print(f"pipeline committed: {json.dumps(summary, ensure_ascii=False)}")
+        return 0
     except PipelineBusyError as exc:
         if healthcheck_enabled:
             ping_healthcheck(PingState.FAILURE)
         print(f"pipeline skipped: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
+        if data_commit is not None:
+            # Postprocess intent was saved before publication. Recovery can
+            # activate it from the commit even if this process dies immediately
+            # after publication. Preserve scan success and avoid duplicate scans.
+            print(f"pipeline committed; postprocess recovery needed: {type(exc).__name__}", file=sys.stderr)
+            return 0
         failed_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         # A dry run promises not to publish or mutate production state.  Its
         # failure is returned to the caller but must not overwrite the latest
@@ -1116,10 +1099,14 @@ def main() -> int:
         if not args.dry_run:
             atomic_write_json(status_path, {
                 "status": "failed",
+                "execution_id": execution_id,
+                "data_commit_status": "not_committed",
                 "started_utc": started_utc,
                 "failed_utc": failed_utc,
                 "last_success_utc": last_success,
                 "error": str(exc),
+                "retry_error": exc.retry_error() if isinstance(exc, PipelineRateLimited) else None,
+                "expected_local_time": args.expected_local_time,
             })
         if healthcheck_enabled:
             ping_healthcheck(PingState.FAILURE)

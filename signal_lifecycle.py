@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 import json
 import math
@@ -75,7 +75,23 @@ def from_mapping(row: Mapping[str, Any]) -> Signal:
     return Signal(**values)
 
 
+def _native_decision(operation: str, signal: Signal, at: datetime, **values) -> Signal:
+    import strategy_core
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise TypeError('lifecycle observation requires a timezone-aware datetime')
+    delta = at.astimezone(timezone.utc) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    at_us = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    return from_mapping(strategy_core.call(operation, signal=asdict(signal), at=at.isoformat(), at_us=at_us, **values))
+
+
 def expire(signal: Signal, *, at: datetime) -> Signal:
+    import strategy_core
+    if strategy_core.backend() == 'python':
+        return _expire_python(signal, at=at)
+    return _native_decision('lifecycle_expire', signal, at)
+
+
+def _expire_python(signal: Signal, *, at: datetime) -> Signal:
     """Expiry is a clock decision and must work during a market-data outage."""
     if (signal.entry_state == EntryState.ENTERED or
             signal.signal_state in {SignalState.EXPIRED, SignalState.INVALIDATED, SignalState.CLOSED}):
@@ -87,6 +103,16 @@ def expire(signal: Signal, *, at: datetime) -> Signal:
 
 
 def decide(signal: Signal, *, at: datetime, price: float, confirmed: bool,
+           execution_checks_pass: bool, max_extension_atr: float = 1.5) -> Signal:
+    import strategy_core
+    values = dict(price=price, confirmed=confirmed, execution_checks_pass=execution_checks_pass,
+                  max_extension_atr=max_extension_atr)
+    if strategy_core.backend() == 'python':
+        return _decide_python(signal, at=at, **values)
+    return _native_decision('lifecycle_decide', signal, at, **values)
+
+
+def _decide_python(signal: Signal, *, at: datetime, price: float, confirmed: bool,
            execution_checks_pass: bool, max_extension_atr: float = 1.5) -> Signal:
     """Pure decision: zone contact never asserts an order or fill.
 
@@ -147,7 +173,8 @@ def record(connection: sqlite3.Connection, signal: Signal) -> None:
         previous = json.loads(old[0]) if old else {}
         if previous and parse_utc(previous['as_of_timestamp']) > parse_utc(signal.as_of_timestamp):
             return
-        fields = ('signal_state', 'entry_state', 'price_condition', 'order_state', 'decision_reason')
+        fields = ('signal_state', 'entry_state', 'price_condition', 'order_state', 'decision_reason',
+                  'entry_zone_low', 'entry_zone_high')
         if not previous or any(previous.get(k) != payload[k] for k in fields):
             connection.execute('INSERT OR IGNORE INTO lifecycle_events VALUES(?,?,?,?)',
                                (canonical_sha256(payload), signal.signal_id, signal.as_of_timestamp, json.dumps(payload)))
@@ -156,6 +183,14 @@ def record(connection: sqlite3.Connection, signal: Signal) -> None:
 
 
 def execution_receipt(signal: Signal, *, at: datetime, order_state: str,
+                      simulated: bool = True) -> Signal:
+    import strategy_core
+    if strategy_core.backend() == 'python':
+        return _execution_receipt_python(signal, at=at, order_state=order_state, simulated=simulated)
+    return _native_decision('lifecycle_receipt', signal, at, order_state=order_state, simulated=simulated)
+
+
+def _execution_receipt_python(signal: Signal, *, at: datetime, order_state: str,
                       simulated: bool = True) -> Signal:
     """Only the execution adapter may assert submission or fill, never a candle."""
     allowed = {

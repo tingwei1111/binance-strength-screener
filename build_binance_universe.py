@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from binance_rate_limit import run_public_curl, BinanceRateLimitError, BinanceBudgetError, RateLimitStateError
+
 from pipeline_utils import (
     atomic_write_csv,
     atomic_write_json,
@@ -113,7 +115,7 @@ def fetch_json(url: str, *, attempts: int = 3) -> Any:
     ]
     last_error = "unknown error"
     for attempt in range(1, attempts + 1):
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = run_public_curl(cmd, url, runner=subprocess.run)
         if result.returncode == 0:
             try:
                 return json.loads(result.stdout)
@@ -196,6 +198,10 @@ def load_first_kline_times(symbols: list[str], workers: int) -> dict[str, int | 
             symbol = futures[future]
             try:
                 results[symbol] = future.result()
+            except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+                for pending in futures:
+                    pending.cancel()
+                raise
             except Exception as exc:  # Keep the universe usable if one enrichment call fails.
                 print(f"warning: first kline unavailable for {symbol}: {exc}", file=sys.stderr)
                 results[symbol] = None

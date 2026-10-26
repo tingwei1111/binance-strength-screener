@@ -13,17 +13,18 @@ import json
 import math
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import urlencode
 
 from derivatives_enrichment import (
     FUTURES_BASE,
     fetch_funding_history,
     fetch_json,
     finite_float,
+    futures_url,
 )
+from binance_history_cache import fetch_closed_klines
 from pipeline_utils import atomic_write_json, parse_utc
 from pipeline_utils import DATA_SCHEMA_VERSION, STRATEGY_VERSION
 
@@ -32,6 +33,10 @@ HORIZONS = {"4h": 48, "24h": 288, "3d": 864, "7d": 2016}  # 5-minute bars
 DEFAULT_ROUND_TRIP_FEE_BPS = 10.0
 DEFAULT_ROUND_TRIP_SLIPPAGE_BPS = 10.0
 DEFAULT_MIN_OUTCOMES_PER_HORIZON = 100
+DEFAULT_OUTCOME_MAX_SYMBOLS = 8
+DEFAULT_OUTCOME_MAX_RANGES = 16
+DEFAULT_OUTCOME_MAX_JOBS = 64
+OUTCOME_RETRY_MS = 5 * 60 * 1000
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -226,6 +231,21 @@ CREATE TABLE IF NOT EXISTS shadow_factor_observations (
 
 CREATE INDEX IF NOT EXISTS idx_shadow_factor_date
 ON shadow_factor_observations(signal_date, strength_rank);
+
+CREATE TABLE IF NOT EXISTS research_outcome_jobs (
+    run_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    horizon TEXT NOT NULL,
+    mature_at_ms INTEGER NOT NULL,
+    next_retry_ms INTEGER NOT NULL DEFAULT 0,
+    last_attempt_ms INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    PRIMARY KEY (run_id, symbol, horizon),
+    FOREIGN KEY (run_id, symbol) REFERENCES signals(run_id, symbol)
+);
+CREATE INDEX IF NOT EXISTS idx_research_outcome_jobs_due
+ON research_outcome_jobs(next_retry_ms, last_attempt_ms, mature_at_ms);
 """
 
 
@@ -662,35 +682,22 @@ def normalize_futures_klines(payload: Iterable[list[Any]], server_ms: int) -> li
 def fetch_futures_klines(
     symbol: str, *, start_ms: int, end_ms: int, server_ms: int
 ) -> list[dict[str, Any]]:
-    """Fetch closed 5m futures bars with pagination through the 7-day horizon."""
-    cursor = max(0, start_ms - start_ms % FIVE_MINUTE_MS)
-    rows: list[dict[str, Any]] = []
-    while cursor <= end_ms:
-        query = urlencode(
-            {
-                "symbol": symbol,
-                "interval": "5m",
-                "startTime": cursor,
-                "endTime": end_ms,
-                "limit": 1500,
-            }
-        )
-        payload = fetch_json(f"{FUTURES_BASE}/fapi/v1/klines?{query}")
-        if not isinstance(payload, list):
-            raise ValueError("futures klines expected an array")
-        page = normalize_futures_klines(payload, server_ms)
-        if not page:
-            break
-        rows.extend(page)
-        next_cursor = int(page[-1]["open_time"]) + FIVE_MINUTE_MS
-        if next_cursor <= cursor:
-            raise RuntimeError("futures kline pagination did not advance")
-        cursor = next_cursor
-        if len(payload) < 1500:
-            break
-    return sorted(
-        {int(row["open_time"]): row for row in rows}.values(),
-        key=lambda row: int(row["open_time"]),
+    """Fetch available closed 5m bars, sharing immutable transport rows.
+
+    Preserve the public API's inclusive open-time end and floor-aligned start.
+    The transport cache uses an exclusive aligned end, capped at server time;
+    missing cells remain absent and must be checked by each outcome consumer.
+    """
+    start = max(0, start_ms // FIVE_MINUTE_MS * FIVE_MINUTE_MS)
+    end = min((end_ms // FIVE_MINUTE_MS + 1) * FIVE_MINUTE_MS,
+              server_ms // FIVE_MINUTE_MS * FIVE_MINUTE_MS)
+    if end <= start:
+        return []
+    return normalize_futures_klines(
+        fetch_closed_klines(symbol, interval="5m", start_ms=start, end_ms=end,
+                            fetch=fetch_json, make_url=futures_url,
+                            now_ms=server_ms),
+        server_ms,
     )
 
 
@@ -778,23 +785,11 @@ def _archive_funding_rows(
     return inserted
 
 
-def update_forward_outcomes(
-    connection: sqlite3.Connection,
-    *,
-    fee_bps: float = DEFAULT_ROUND_TRIP_FEE_BPS,
-    default_slippage_bps: float = DEFAULT_ROUND_TRIP_SLIPPAGE_BPS,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Resolve quality-pick returns from captured Ask1 fills and 5m futures bars.
-
-    ``default_slippage_bps`` is retained for CLI compatibility with legacy runs.
-    New schema-v4 runs already persist rank-aware fallback or Top-5 depth impact
-    in ``signals`` and never substitute a next-bar open.
-    """
-    now = now or datetime.now(timezone.utc)
-    cutoff = (now - timedelta(days=9)).isoformat().replace("+00:00", "Z")
-    pending = connection.execute(
-        """
+def _missing_forward_horizons(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Select absent labels before I/O, including backlog older than nine days."""
+    horizons = " UNION ALL ".join("SELECT ?, ?" for _ in HORIZONS)
+    rows = connection.execute(
+        f"""
         WITH eligible AS (
             SELECT s.run_id, s.symbol, r.signal_bar_close_utc, r.generated_utc,
                    s.open_quote_time_utc, s.open_futures_ask,
@@ -806,153 +801,276 @@ def update_forward_outcomes(
                                     r.strategy_version, r.strategy_config_hash
                        ORDER BY r.generated_utc, s.run_id
                    ) AS duplicate_rank
-            FROM signals AS s
-            JOIN signal_runs AS r ON r.run_id = s.run_id
-            WHERE s.strength_rank <= 50
-              AND r.run_type = 'scheduled'
-              AND r.signal_bar_close_utc >= ?
+            FROM signals AS s JOIN signal_runs AS r ON r.run_id = s.run_id
+            WHERE s.strength_rank <= 50 AND r.run_type = 'scheduled'
               AND s.open_quote_time_utc IS NOT NULL
               AND s.simulated_entry_price IS NOT NULL
-        )
-        SELECT *
-        FROM eligible
-        WHERE duplicate_rank = 1
-        ORDER BY symbol, signal_bar_close_utc, run_id
+        ), horizons(horizon, horizon_bars) AS ({horizons})
+        SELECT e.*, h.horizon, h.horizon_bars
+        FROM eligible e CROSS JOIN horizons h
+        WHERE e.duplicate_rank = 1 AND NOT EXISTS (
+            SELECT 1 FROM signal_outcomes o
+            WHERE o.run_id=e.run_id AND o.symbol=e.symbol AND o.horizon=h.horizon)
+        ORDER BY e.signal_bar_close_utc, e.run_id, e.symbol, h.horizon_bars
         """,
-        (cutoff,),
+        tuple(value for pair in HORIZONS.items() for value in pair),
     ).fetchall()
-    by_symbol: dict[str, list[sqlite3.Row]] = {}
-    for row in pending:
-        by_symbol.setdefault(str(row["symbol"]), []).append(row)
-    if not by_symbol:
+    result = []
+    for row in rows:
+        job = dict(row)
+        entry_ms = int(parse_utc(str(job["open_quote_time_utc"])).timestamp() * 1000)
+        job["entry_ms"] = entry_ms
+        job["start_ms"] = entry_ms // FIVE_MINUTE_MS * FIVE_MINUTE_MS
+        job["mature_at_ms"] = job["start_ms"] + int(job["horizon_bars"]) * FIVE_MINUTE_MS
+        result.append(job)
+    return result
+
+
+def _job_key(job: dict[str, Any]) -> tuple[str, str, str]:
+    return str(job["run_id"]), str(job["symbol"]), str(job["horizon"])
+
+
+def _coalesce_outcome_ranges(jobs: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Union needed paths, retaining separate gaps and bounded seven-day chunks."""
+    merged: list[list[int]] = []
+    for start, end in sorted((job["start_ms"], job["mature_at_ms"]) for job in jobs):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    max_span = max(HORIZONS.values()) * FIVE_MINUTE_MS
+    return [(start, min(start + max_span, end))
+            for left, end in merged for start in range(left, end, max_span)]
+
+
+def _covered_interval(ranges: list[tuple[int, int]], start: int, end: int) -> bool:
+    cursor = start
+    for left, right in sorted(ranges):
+        if left > cursor:
+            return False
+        cursor = max(cursor, right)
+        if cursor >= end:
+            return True
+    return cursor >= end
+
+
+def _insert_forward_outcome(connection: sqlite3.Connection, job: dict[str, Any],
+                            outcome: dict[str, Any]) -> int:
+    """A completed label is immutable; queue bookkeeping is transactional."""
+    with connection:
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO signal_outcomes (
+                run_id, symbol, horizon, horizon_bars,
+                entry_time_utc, exit_time_utc, entry_price,
+                exit_price, gross_return_pct, mfe_pct, mae_pct,
+                funding_cost_pct, fee_bps, slippage_bps,
+                net_return_pct, cost_model, decision_time_utc,
+                quote_time_utc, reference_ask, entry_slippage_bps,
+                exit_slippage_bps, execution_model_version, resolved_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (*_job_key(job), int(job["horizon_bars"]),
+             outcome["entry_time_utc"], outcome["exit_time_utc"],
+             outcome["entry_price"], outcome["exit_price"], outcome["gross_return_pct"],
+             outcome["mfe_pct"], outcome["mae_pct"], outcome["funding_cost_pct"],
+             outcome["fee_bps"], outcome["slippage_bps"], outcome["net_return_pct"],
+             "captured_ask1+top5_depth_or_rank_fallback+actual_funding+configured_taker_fee",
+             str(job["generated_utc"]), str(job["open_quote_time_utc"]),
+             finite_float(job["open_futures_ask"]), outcome["entry_slippage_bps"],
+             outcome["exit_slippage_bps"], str(job["execution_model_version"] or "unknown"),
+             utc_now()),
+        )
+        connection.execute("DELETE FROM research_outcome_jobs WHERE run_id=? AND symbol=? AND horizon=?",
+                           _job_key(job))
+        return max(0, cursor.rowcount)
+
+
+def update_forward_outcomes(
+    connection: sqlite3.Connection,
+    *,
+    fee_bps: float = DEFAULT_ROUND_TRIP_FEE_BPS,
+    default_slippage_bps: float = DEFAULT_ROUND_TRIP_SLIPPAGE_BPS,
+    now: datetime | None = None,
+    as_of: datetime | None = None,
+    max_symbols: int = DEFAULT_OUTCOME_MAX_SYMBOLS,
+    max_ranges: int = DEFAULT_OUTCOME_MAX_RANGES,
+    max_jobs: int = DEFAULT_OUTCOME_MAX_JOBS,
+) -> dict[str, Any]:
+    """Resolve absent mature labels with a persistent, fair, bounded work queue.
+
+    ``as_of`` freezes maturity for one pipeline job; ``now`` remains its retry
+    clock. Captured Ask1 fills and stored impact assumptions are unchanged.
+    Missing bars/funding never become a zero return or a completed label.
+    ``default_slippage_bps`` remains a legacy CLI compatibility argument.
+    """
+    if min(max_symbols, max_ranges, max_jobs) <= 0:
+        raise ValueError("outcome work bounds must be positive")
+    now = now or datetime.now(timezone.utc)
+    now_ms = int(now.timestamp() * 1000)
+    as_of_ms = min(now_ms, int((as_of or now).timestamp() * 1000))
+    pending = _missing_forward_horizons(connection)
+    with connection:
+        connection.executemany(
+            "INSERT OR IGNORE INTO research_outcome_jobs(run_id,symbol,horizon,mature_at_ms) VALUES(?,?,?,?)",
+            [(*_job_key(job), job["mature_at_ms"]) for job in pending])
+        connection.execute("""DELETE FROM research_outcome_jobs WHERE EXISTS (
+            SELECT 1 FROM signal_outcomes o WHERE o.run_id=research_outcome_jobs.run_id
+            AND o.symbol=research_outcome_jobs.symbol AND o.horizon=research_outcome_jobs.horizon)""")
+    queue = {_job_key(dict(row)): dict(row)
+             for row in connection.execute("SELECT * FROM research_outcome_jobs")}
+    for job in pending:
+        job.update(queue[_job_key(job)])
+    completed: set[tuple[str, str, str]] = set()
+    attempted: set[tuple[str, str, str]] = set()
+    errors: dict[str, str] = {}
+    inserted = funding_inserted = range_attempts = 0
+    market_symbols: set[str] = set()
+
+    def summary() -> dict[str, Any]:
+        remaining = [job for job in pending if _job_key(job) not in completed]
+        mature = [job for job in remaining if job["mature_at_ms"] <= as_of_ms]
+        # Unattempted due work can resume on the next scheduler minute. Persisted
+        # transport cooldowns/backoff survive restart and take precedence.
+        retry_ms = min((max(now_ms + 60_000, int(job["next_retry_ms"]))
+                        for job in mature), default=None)
         return {
-            "outcomes_inserted": 0,
-            "funding_rows_inserted": 0,
-            "errors": {},
+            "outcomes_inserted": inserted, "funding_rows_inserted": funding_inserted,
+            "errors": errors, "coverage_complete": not mature,
+            "coverage_as_of_utc": utc_from_ms(as_of_ms),
+            "pending_mature_jobs": len(mature),
+            "pending_unmatured_jobs": len(remaining) - len(mature),
+            "pending_due_jobs": sum(job["next_retry_ms"] <= now_ms for job in mature),
+            "deferred_next_retry_utc": utc_from_ms(retry_ms) if retry_ms is not None else None,
+            "deferred_next_retry_ms": retry_ms,
+            "progress": {"missing_horizons_before": len(pending),
+                         "mature_jobs_attempted": len(attempted),
+                         "mature_jobs_completed": len(completed),
+                         "symbols_attempted": len(market_symbols), "ranges_attempted": range_attempts},
+            "work_bounds": {"max_symbols": max_symbols, "max_ranges": max_ranges, "max_jobs": max_jobs},
             "execution_model": "captured Ask1 plus Top-5 depth; no next-bar open",
         }
 
-    errors: dict[str, str] = {}
-    inserted = 0
-    funding_inserted = 0
+    def defer(job: dict[str, Any], reason: str, retry_at: int | None = None) -> None:
+        deadline = max(now_ms + OUTCOME_RETRY_MS, retry_at or 0)
+        job["next_retry_ms"] = deadline
+        with connection:
+            connection.execute("""UPDATE research_outcome_jobs SET next_retry_ms=?, last_error=?
+                WHERE run_id=? AND symbol=? AND horizon=?""", (deadline, reason, *_job_key(job)))
+
+    due = sorted((job for job in pending if job["mature_at_ms"] <= as_of_ms
+                  and job["next_retry_ms"] <= now_ms),
+                 key=lambda job: (job["last_attempt_ms"] if job["last_attempt_ms"] is not None else -1,
+                                  job["mature_at_ms"], _job_key(job)))
+    if not due:
+        return summary()  # Includes no /time request when all mature labels exist.
+    by_symbol: dict[str, list[dict[str, Any]]] = {}
+    for job in due:
+        symbol = str(job["symbol"])
+        if symbol not in by_symbol and len(by_symbol) >= max_symbols:
+            continue
+        by_symbol.setdefault(symbol, []).append(job)
+    selected: list[dict[str, Any]] = []
+    depth = 0
+    while len(selected) < max_jobs:
+        layer = [jobs[depth] for jobs in by_symbol.values() if len(jobs) > depth]
+        if not layer:
+            break
+        selected.extend(layer[:max_jobs - len(selected)])
+        depth += 1
     try:
         server_ms = int(fetch_json(f"{FUTURES_BASE}/fapi/v1/time")["serverTime"])
+        as_of_ms = min(as_of_ms, server_ms)
     except Exception as exc:
-        return {
-            "outcomes_inserted": 0,
-            "funding_rows_inserted": 0,
-            "errors": {"server_time": str(exc)},
-        }
-
-    for symbol, signals in by_symbol.items():
-        earliest_ms = min(
-            int(parse_utc(str(row["open_quote_time_utc"])).timestamp() * 1000)
-            for row in signals
-        )
+        errors["server_time"] = str(exc)
+        retry = int(getattr(exc, "retry_at", 0) * 1000)
+        for job in selected:
+            defer(job, str(exc), retry)
+        return summary()
+    selected = [job for job in selected if job["mature_at_ms"] <= as_of_ms]
+    by_symbol = {}
+    for job in selected:
+        by_symbol.setdefault(str(job["symbol"]), []).append(job)
+    plans = {symbol: _coalesce_outcome_ranges(jobs) for symbol, jobs in by_symbol.items()}
+    # Round-robin symbols before allocating a second range to one symbol.
+    ranges = []
+    depth = 0
+    while len(ranges) < max_ranges:
+        layer = [(symbol, spans[depth]) for symbol, spans in plans.items() if len(spans) > depth]
+        if not layer:
+            break
+        ranges.extend(layer[:max_ranges - len(ranges)])
+        depth += 1
+    bars_by_symbol: dict[str, dict[int, dict[str, Any]]] = {}
+    funding_by_symbol: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    covered_by_symbol: dict[str, list[tuple[int, int]]] = {}
+    for symbol, (start, end) in ranges:
+        affected = [job for job in by_symbol[symbol]
+                    if job["start_ms"] < end and job["mature_at_ms"] > start]
+        with connection:
+            for job in affected:
+                key = _job_key(job)
+                if key not in attempted:
+                    connection.execute("""UPDATE research_outcome_jobs SET last_attempt_ms=?, attempts=attempts+1
+                        WHERE run_id=? AND symbol=? AND horizon=?""", (now_ms, *key))
+                    attempted.add(key)
+        market_symbols.add(symbol)
+        range_attempts += 1
         try:
-            bars = fetch_futures_klines(
-                symbol,
-                start_ms=earliest_ms,
-                end_ms=server_ms,
-                server_ms=server_ms,
-            )
-            funding = fetch_funding_history(
-                symbol, start_ms=earliest_ms, end_ms=server_ms
-            )
-            funding_inserted += _archive_funding_rows(
-                connection, symbol, funding, utc_now()
-            )
+            bars = fetch_futures_klines(symbol, start_ms=start, end_ms=end - 1, server_ms=server_ms)
+            funding = fetch_funding_history(symbol, start_ms=start, end_ms=end - 1)
+            funding_inserted += _archive_funding_rows(connection, symbol, funding, utc_now())
+            bars_by_symbol.setdefault(symbol, {}).update({int(bar["open_time"]): bar for bar in bars})
+            funding_by_symbol.setdefault(symbol, {}).update({
+                (str(row["funding_time_utc"]), str(row.get("rate_type", "REGULAR"))): row for row in funding})
+            covered_by_symbol.setdefault(symbol, []).append((start, end))
         except Exception as exc:
-            errors[symbol] = str(exc)
+            errors[f"{symbol}:{start}:{end}"] = str(exc)
+            retry = int(getattr(exc, "retry_at", 0) * 1000)
+            for job in affected:
+                defer(job, str(exc), retry)
+            # These errors represent a shared host gate, not symbol-specific
+            # data. Stop this invocation instead of hammering each other symbol.
+            from binance_rate_limit import BinanceBudgetError, BinanceRateLimitError, RateLimitStateError
+            if isinstance(exc, (BinanceBudgetError, BinanceRateLimitError, RateLimitStateError)):
+                for job in selected:
+                    defer(job, str(exc), retry)
+                break
+
+    for job in selected:
+        if _job_key(job) not in attempted:
             continue
-
-        for signal in signals:
-            run_id = str(signal["run_id"])
-            entry_ms = int(
-                parse_utc(str(signal["open_quote_time_utc"])).timestamp() * 1000
-            )
-            # Include the 5m candle containing the 08:00:05 quote.  Entry itself
-            # comes from the captured quote/depth model, never the candle open.
-            signal_bars = [row for row in bars if int(row["close_time"]) >= entry_ms]
-            entry_price = finite_float(signal["simulated_entry_price"])
-            entry_slippage = finite_float(signal["entry_slippage_bps"])
-            exit_slippage = finite_float(signal["exit_slippage_bps"])
-            if entry_price is None or entry_slippage is None or exit_slippage is None:
-                errors[f"{symbol}:{run_id}"] = "captured execution model is incomplete"
-                continue
-            cost_model = (
-                "captured_ask1+top5_depth_or_rank_fallback+actual_funding+"
-                "configured_taker_fee"
-            )
-
-            for horizon, horizon_bars in HORIZONS.items():
-                if connection.execute(
-                    """
-                    SELECT 1 FROM signal_outcomes
-                    WHERE run_id = ? AND symbol = ? AND horizon = ?
-                    """,
-                    (run_id, symbol, horizon),
-                ).fetchone():
+        symbol = str(job["symbol"])
+        entry_price = finite_float(job["simulated_entry_price"])
+        entry_impact = finite_float(job["entry_slippage_bps"])
+        exit_impact = finite_float(job["exit_slippage_bps"])
+        if entry_price is None or entry_price <= 0 or entry_impact is None or exit_impact is None:
+            reason = "captured execution model is incomplete"
+        elif not _covered_interval(covered_by_symbol.get(symbol, []), job["entry_ms"], job["mature_at_ms"]):
+            reason = "market range incomplete or deferred"
+        else:
+            bar_map = bars_by_symbol.get(symbol, {})
+            expected = list(range(job["start_ms"], job["mature_at_ms"], FIVE_MINUTE_MS))
+            valid = all(at in bar_map and int(bar_map[at]["close_time"]) == at + FIVE_MINUTE_MS - 1
+                        and all(finite_float(bar_map[at].get(field)) is not None
+                                and float(bar_map[at][field]) > 0 for field in ("open", "high", "low", "close"))
+                        for at in expected)
+            if valid:
+                outcome = calculate_outcome([bar_map[at] for at in expected],
+                    list(funding_by_symbol.get(symbol, {}).values()),
+                    horizon_bars=int(job["horizon_bars"]), fee_bps=fee_bps,
+                    entry_price=entry_price, entry_time_ms=job["entry_ms"],
+                    entry_slippage_bps=entry_impact, exit_slippage_bps=exit_impact)
+                if outcome is not None:
+                    inserted += _insert_forward_outcome(connection, job, outcome)
+                    completed.add(_job_key(job))
                     continue
-                outcome = calculate_outcome(
-                    signal_bars,
-                    funding,
-                    horizon_bars=horizon_bars,
-                    fee_bps=fee_bps,
-                    entry_price=entry_price,
-                    entry_time_ms=entry_ms,
-                    entry_slippage_bps=entry_slippage,
-                    exit_slippage_bps=exit_slippage,
-                )
-                if outcome is None:
-                    continue
-                with connection:
-                    cursor = connection.execute(
-                        """
-                        INSERT OR IGNORE INTO signal_outcomes (
-                            run_id, symbol, horizon, horizon_bars,
-                            entry_time_utc, exit_time_utc, entry_price,
-                            exit_price, gross_return_pct, mfe_pct, mae_pct,
-                            funding_cost_pct, fee_bps, slippage_bps,
-                            net_return_pct, cost_model, decision_time_utc,
-                            quote_time_utc, reference_ask, entry_slippage_bps,
-                            exit_slippage_bps, execution_model_version, resolved_utc
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            run_id,
-                            symbol,
-                            horizon,
-                            horizon_bars,
-                            outcome["entry_time_utc"],
-                            outcome["exit_time_utc"],
-                            outcome["entry_price"],
-                            outcome["exit_price"],
-                            outcome["gross_return_pct"],
-                            outcome["mfe_pct"],
-                            outcome["mae_pct"],
-                            outcome["funding_cost_pct"],
-                            outcome["fee_bps"],
-                            outcome["slippage_bps"],
-                            outcome["net_return_pct"],
-                            cost_model,
-                            str(signal["generated_utc"]),
-                            str(signal["open_quote_time_utc"]),
-                            finite_float(signal["open_futures_ask"]),
-                            outcome["entry_slippage_bps"],
-                            outcome["exit_slippage_bps"],
-                            str(signal["execution_model_version"] or "unknown"),
-                            utc_now(),
-                        ),
-                    )
-                    inserted += max(0, cursor.rowcount)
-    return {
-        "outcomes_inserted": inserted,
-        "funding_rows_inserted": funding_inserted,
-        "errors": errors,
-        "execution_model": "captured Ask1 plus Top-5 depth; no next-bar open",
-    }
-
+            reason = "missing or invalid closed 5m bars for exact horizon"
+        # Retain a more specific transport error/deadline if one already exists.
+        key = ":".join(_job_key(job))
+        errors.setdefault(key, reason)
+        defer(job, reason, int(job["next_retry_ms"]))
+    return summary()
 
 def sync_shadow_forward_returns(connection: sqlite3.Connection) -> int:
     """Attach gross 4H/24H returns to shadow observations when resolved."""
@@ -997,8 +1115,6 @@ def database_counts(connection: sqlite3.Connection) -> dict[str, int]:
         "funding_history",
         "signal_outcomes",
         "shadow_factor_observations",
-        "positions",
-        "position_events",
     )
     return {
         table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
@@ -1136,6 +1252,13 @@ def parse_args() -> argparse.Namespace:
         "--status-file", type=Path, default=Path("data/research_update_status.json")
     )
     parser.add_argument("--skip-outcomes", action="store_true")
+    parser.add_argument("--outcomes-only", action="store_true",
+                        help="Resume outcome collection without re-ingesting an archive.")
+    parser.add_argument("--source-run-id", help="Existing research run for --outcomes-only lineage.")
+    parser.add_argument("--outcomes-cutoff-utc", help="Freeze maturity coverage for this pipeline job.")
+    parser.add_argument("--outcomes-max-symbols", type=int, default=DEFAULT_OUTCOME_MAX_SYMBOLS)
+    parser.add_argument("--outcomes-max-ranges", type=int, default=DEFAULT_OUTCOME_MAX_RANGES)
+    parser.add_argument("--outcomes-max-jobs", type=int, default=DEFAULT_OUTCOME_MAX_JOBS)
     parser.add_argument(
         "--round-trip-fee-bps", type=float, default=DEFAULT_ROUND_TRIP_FEE_BPS
     )
@@ -1154,20 +1277,24 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    if not args.ranking.exists():
+    if not args.outcomes_only and not args.ranking.exists():
         raise SystemExit(f"ranking not found: {args.ranking}")
-    if not args.enrichment.exists():
+    if not args.outcomes_only and not args.enrichment.exists():
         raise SystemExit(f"enrichment not found: {args.enrichment}")
+    if args.outcomes_only and (not args.source_run_id or args.skip_outcomes):
+        raise SystemExit("--outcomes-only requires --source-run-id and cannot skip outcomes")
+    if min(args.outcomes_max_symbols, args.outcomes_max_ranges, args.outcomes_max_jobs) <= 0:
+        raise SystemExit("outcome work bounds must be positive")
     if args.round_trip_fee_bps < 0 or args.default_round_trip_slippage_bps < 0:
         raise SystemExit("cost assumptions must be non-negative")
     if args.min_outcomes_per_horizon <= 0:
         raise SystemExit("--min-outcomes-per-horizon must be positive")
 
-    ranking_payload = json.loads(args.ranking.read_text(encoding="utf-8"))
-    enrichment_payload = json.loads(args.enrichment.read_text(encoding="utf-8"))
+    ranking_payload = {} if args.outcomes_only else json.loads(args.ranking.read_text(encoding="utf-8"))
+    enrichment_payload = {} if args.outcomes_only else json.loads(args.enrichment.read_text(encoding="utf-8"))
     history_payload = (
         json.loads(args.history.read_text(encoding="utf-8"))
-        if args.history is not None
+        if args.history is not None and not args.outcomes_only
         else None
     )
     if history_payload is not None:
@@ -1181,13 +1308,23 @@ def main() -> int:
             raise SystemExit("derivative history and ranking execution ids are not aligned")
     connection = connect_database(args.database)
     try:
-        record = record_daily_research(
-            connection,
-            ranking_payload,
-            enrichment_payload,
-            ranking_source=args.ranking_source or str(args.ranking),
-            history_payload=history_payload,
-        )
+        if args.outcomes_only:
+            source = connection.execute("SELECT * FROM signal_runs WHERE run_id=?",
+                                        (args.source_run_id,)).fetchone()
+            if source is None:
+                raise SystemExit("--source-run-id is not present in the research ledger")
+            record = {"run_id": args.source_run_id, "ingestion": "already_recorded"}
+            ranking_payload = {"metadata": {"versions": {
+                "strategy_version": source["strategy_version"],
+                "strategy_config_hash": source["strategy_config_hash"]}}}
+        else:
+            record = record_daily_research(
+                connection,
+                ranking_payload,
+                enrichment_payload,
+                ranking_source=args.ranking_source or str(args.ranking),
+                history_payload=history_payload,
+            )
         outcomes = (
             {"outcomes_inserted": 0, "funding_rows_inserted": 0, "errors": {}}
             if args.skip_outcomes
@@ -1195,11 +1332,16 @@ def main() -> int:
                 connection,
                 fee_bps=args.round_trip_fee_bps,
                 default_slippage_bps=args.default_round_trip_slippage_bps,
+                as_of=parse_utc(args.outcomes_cutoff_utc) if args.outcomes_cutoff_utc else None,
+                max_symbols=args.outcomes_max_symbols,
+                max_ranges=args.outcomes_max_ranges,
+                max_jobs=args.outcomes_max_jobs,
             )
         )
         shadow_rows_updated = sync_shadow_forward_returns(connection)
         status = {
-            "status": "success" if not outcomes["errors"] else "success_with_warnings",
+            "status": ("deferred" if outcomes.get("coverage_complete") is False else
+                       "success" if not outcomes["errors"] else "success_with_warnings"),
             "completed_utc": utc_now(),
             "database": str(args.database.resolve()),
             "record": record,

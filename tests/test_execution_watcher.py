@@ -175,49 +175,6 @@ class ExecutionWatcherTests(unittest.TestCase):
         self.assertFalse(unsafe["liquidation_safe"])
         self.assertGreater(float(safe["estimated_liquidation_price"]), 90.0)
 
-    def test_ready_candidate_is_reconciled_once_into_simulation(self) -> None:
-        from pending_execution import reconcile_ready_positions
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            ranking = root / "ranking.json"
-            derivatives = root / "derivatives.json"
-            database = root / "research.sqlite3"
-            position_output = root / "position.json"
-            ranking.write_text(json.dumps({
-                "metadata": {
-                    "execution_id": "run-1",
-                    "market_regime": {"state": "risk_on"},
-                    "ranking": [],
-                },
-                "ranking": [{
-                    "symbol": "AAAUSDT", "strength_rank": 1, "strength_score": 2.0,
-                    "quality_long_pick": False, "execution_ready": False,
-                    "close": 100.0, "ema20": 95.0, "atr14": 5.0,
-                    "alpha_raw_pct": 3.0,
-                }],
-            }), encoding="utf-8")
-            derivatives.write_text(json.dumps({"symbols": [{"symbol": "AAAUSDT", "mark_price": 100.0}]}), encoding="utf-8")
-            # PositionManager creates its own schema in the supplied database.
-            ready = self.candidate(
-                status="READY",
-                execution_ready=True,
-                entry_status="ready",
-                candidate_id="AAAUSDT:2026-09-06T11:59:59Z",
-                simulated_entry_price=100.0,
-                quote_observed_utc="2026-09-06T12:00:20Z",
-            )
-            summary = reconcile_ready_positions(
-                {"checked_utc": "2026-09-06T12:00:20Z", "candidates": [ready]}, strict=False,
-                ranking_path=ranking,
-                derivatives_path=derivatives,
-                database_path=database,
-                output_path=position_output,
-            )
-            self.assertIsNotNone(summary)
-            self.assertEqual(summary["counts"]["open"], 1)
-            self.assertTrue(position_output.exists())
-
 
 class PublishTransactionTests(unittest.TestCase):
     def test_publish_writes_commit_marker_after_all_artifacts(self) -> None:

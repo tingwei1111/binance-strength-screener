@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from binance_rate_limit import BinanceRateLimitError, BinanceBudgetError, RateLimitStateError
+
 from pipeline_utils import (
     atomic_write_csv,
     atomic_write_json,
@@ -38,6 +40,13 @@ INTERVAL_MS = 4 * 60 * 60 * 1000
 HORIZONS = ((6, 0.10), (18, 0.20), (42, 0.30), (180, 0.40))
 
 CSV_FIELDS = [
+    "signal_low_4h",
+    "ranking_raw_factors",
+    "liquidity_comparison",
+    "ema20_slope_atr",
+    "resistance_levels_4h",
+    "timing_context",
+    "rank_tracking",
     "strength_rank",
     "strength_percentile",
     "symbol",
@@ -181,6 +190,7 @@ CORRELATION_CLUSTER_UNIVERSE = 50
 
 
 def fetch_json(url: str, *, attempts: int = 3) -> Any:
+    from binance_rate_limit import run_public_curl
     cmd = [
         "curl", "--fail", "--silent", "--show-error", "--location",
         "--connect-timeout", "10", "--max-time", "45",
@@ -190,7 +200,7 @@ def fetch_json(url: str, *, attempts: int = 3) -> Any:
     ]
     last_error = "unknown error"
     for attempt in range(1, attempts + 1):
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = run_public_curl(cmd, url, runner=subprocess.run)
         if result.returncode == 0:
             try:
                 return json.loads(result.stdout)
@@ -237,6 +247,10 @@ def fetch_all_klines(symbols: list[str], bars: int, workers: int, server_ms: int
             symbol = futures[future]
             try:
                 results[symbol] = future.result()
+            except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+                for pending in futures:
+                    pending.cancel()
+                raise
             except Exception as exc:
                 errors[symbol] = str(exc)
                 print(f"warning: kline unavailable for {symbol}: {exc}", file=sys.stderr)
@@ -744,7 +758,11 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
         "return_7d_pct": pct_from_log(returns[42]),
         "return_30d_pct": pct_from_log(returns[180]),
         "close": closes[-1],
+        "signal_low_4h": lows[-1],
         "ema20": ema20_values[-1],
+        "ema20_slope_atr": (ema20_values[-1]-ema20_values[-7])/atr14 if atr14 > 0 else None,
+        "resistance_levels_4h": sorted(set(float(bars[i]['high']) for i in range(max(1, len(bars)-120), len(bars)-1)
+                                          if float(bars[i]['high']) > max(float(bars[i-1]['high']), float(bars[i+1]['high'])))),
         "ema50": ema50_values[-1],
         "daily_close": daily_closes[-1],
         "daily_ema20": daily_ema20_values[-1],
@@ -954,6 +972,11 @@ def build_ranking(
             "strength_rank": index,
             "strength_percentile": format_number(percentile, 2),
             "symbol": row["symbol"],
+            "signal_low_4h": row["signal_low_4h"],
+            "ranking_raw_factors": {key: row[key] for key in (
+                "alpha_raw", "trend_raw", "volume_confirmation_raw")},
+            "ema20_slope_atr": row.get('ema20_slope_atr'),
+            "resistance_levels_4h": row.get('resistance_levels_4h', []),
             "base_asset": source.get("base_asset", ""),
             "strength_score": format_number(row["strength_score"], 4),
             "strength_tiebreak_score": format_number(

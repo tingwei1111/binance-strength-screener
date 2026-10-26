@@ -1,0 +1,160 @@
+{
+  "created_at_utc": "2026-09-11T09:33:01.326927+00:00",
+  "purpose": "One predeclared entry ablation: A RSI+BB versus B BB only; no threshold search, trading bot changes, alerts, or live orders.",
+  "predeclared_basket": [
+    "SOPHUSDT",
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT"
+  ],
+  "shared_settings": {
+    "initial_capital": 1000,
+    "default_quantity_percent_equity": 10,
+    "leverage": 1,
+    "pyramiding": 0,
+    "commission_percent_each_side": 0.05,
+    "execution_slippage_ticks": 10,
+    "model_slippage_ticks": 10,
+    "limit_assumption_ticks": 0,
+    "bar_detail": "High (~28 ticks/bar)",
+    "script_execution": "Bar close",
+    "order_delay": "One tick",
+    "from_utc": "2026-02-01T00:00:00Z",
+    "signal_end_exclusive_utc": "2026-09-08T11:00:00Z",
+    "atr_length": 14,
+    "stop_atr": 2,
+    "target_r": 2,
+    "protect_r": 1.5,
+    "max_stop_percent": 8,
+    "max_hold_bars": 96,
+    "cooldown": "bar_index-lastExitBar>4"
+  },
+  "initial_source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+  "final_source_sha256": "e4cb3122ff23f218f9b8f56fed4813e1dbe6107020911e890a9a858dfc09de65",
+  "unchanged_v31_sha256": "2a233298677dec5b1ccc604f3d642bc46e1d01ba73a8807ed512646c5d5ef671",
+  "runs": [
+    {
+      "file": "bnb_a_legacy10.csv",
+      "sha256": "23f966c73b481f25b776a73810bde4f3e23c64732102911fb6c25e8307d8fb0d",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "A: RSI + BB",
+      "symbol": "BINANCE:BNBUSDT.P",
+      "closed": 36,
+      "net": -10.89274465
+    },
+    {
+      "file": "bnb_b_legacy10.csv",
+      "sha256": "b371460396435e7bde0de025f19481dd8404c7d2a11fc12b9ba2a07eddc921a6",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "B: BB only",
+      "symbol": "BINANCE:BNBUSDT.P",
+      "closed": 96,
+      "net": -9.33446535
+    },
+    {
+      "file": "btc_a_legacy10.csv",
+      "sha256": "4b94e5c2564d3facb94ad2151a0ff291b393b7ac636e5518f8475f2b4f4059a1",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "A: RSI + BB",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "closed": 54,
+      "net": -18.7684257901
+    },
+    {
+      "file": "btc_b_legacy10.csv",
+      "sha256": "8ea4633edaec32352b364ce9306a3a237814189a29780104f17103f733d93073",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "B: BB only",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "closed": 124,
+      "net": -28.9769970807
+    },
+    {
+      "file": "eth_a_legacy10.csv",
+      "sha256": "6572cf01e32a2064f4f13de83d06ec8bede8e47540907fe7b82d9c19ad44a4e6",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "A: RSI + BB",
+      "symbol": "BINANCE:ETHUSDT.P",
+      "closed": 46,
+      "net": -9.6926179435
+    },
+    {
+      "file": "eth_b_legacy10.csv",
+      "sha256": "008e47ee339c0442c39e346bb44fd41acb84ccefc179c36baa859e21fda9c20d",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "B: BB only",
+      "symbol": "BINANCE:ETHUSDT.P",
+      "closed": 110,
+      "net": 5.290901032
+    },
+    {
+      "file": "soph_a_final_regression.csv",
+      "sha256": "dc0e804803a408c3aa791a302e0fb529c90304921694d6a95e953993190de015",
+      "source_sha256": "dbf62cba42c40ed0596c7ab872fc662d0f0336849f0203b5bcdffc5774119173",
+      "mode": "A: RSI + BB",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "closed": 31,
+      "net": 9.5055959818
+    },
+    {
+      "file": "soph_a_legacy10.csv",
+      "sha256": "dc0e804803a408c3aa791a302e0fb529c90304921694d6a95e953993190de015",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "A: RSI + BB",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "closed": 31,
+      "net": 9.5055959818
+    },
+    {
+      "file": "soph_b_legacy10.csv",
+      "sha256": "9b73edf02c56d9809b51979e1406557caeb5f97d6a75432e5e85fcacb9898713",
+      "source_sha256": "45d601847790841415954796ebfaf4b7390ddc9a076e66cd0edf474a359d5cc3",
+      "mode": "B: BB only",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "closed": 70,
+      "net": -19.060690243
+    }
+  ],
+  "ui_final": {
+    "symbol": "BINANCE:ATOMUSDT.P",
+    "timeframe": "15",
+    "mode": "A: RSI + BB",
+    "window": "Ongoing research",
+    "cost": "Legacy 10 ticks",
+    "old_v31": "preserved, hidden",
+    "old_v2": "preserved, hidden",
+    "layout_saved": true
+  },
+  "forward_option_start_utc": "2026-09-12T00:00:00Z",
+  "forward_option_start_taipei": "2026-09-12 08:00",
+  "qa": {
+    "pine_compile_passed": true,
+    "a_regression_all_four_symbols": true,
+    "initial_a_matched_trades": 167,
+    "trade_net_reconciled": true,
+    "candidate_first_reject_partition_reconciled": true,
+    "same_bar_trades_retained": true,
+    "final_soph_a_regression_passed": true,
+    "cost_symbol_mismatch_runtime_guard_verified": true,
+    "forward_pre_start_empty_state_render_verified": true,
+    "current_cost_blocked_state_render_verified": true,
+    "held_and_pending_states": "implemented; historical labels/lines available, live UI transitions not directly observed",
+    "cost_calibration": "incomplete: public snapshots only, 29 of 35 observations outside freshness window; no actual fill history"
+  },
+  "decision": "B not promoted: all four average Net R values negative; retain A as research baseline, no validated live edge.",
+  "validation_final_source_sha256": "dbf62cba42c40ed0596c7ab872fc662d0f0336849f0203b5bcdffc5774119173",
+  "display_simplification": {
+    "at_utc": "2026-09-11T09:45:19.568855+00:00",
+    "before_source": "ting_v32_before_simple_panel.pine",
+    "before_sha256": "dbf62cba42c40ed0596c7ab872fc662d0f0336849f0203b5bcdffc5774119173",
+    "after_sha256": "e4cb3122ff23f218f9b8f56fed4813e1dbe6107020911e890a9a858dfc09de65",
+    "order_logic_and_logs_byte_identical": true,
+    "ui_compile_passed": true,
+    "flat_state_visually_verified": true,
+    "layout_saved": true,
+    "chart_at_finish": "BINANCE:DOTUSDT.P",
+    "display": "two lines while flat; third stop/target line only for pending entry or position",
+    "metadata": "symbol/mode/last closed bar time in hover tooltip",
+    "additional_backtests": "not run: display-only change; trading code unchanged"
+  }
+}

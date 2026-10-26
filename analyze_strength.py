@@ -8,8 +8,10 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
+from binance_rate_limit import run_public_curl, BinanceRateLimitError, BinanceBudgetError, RateLimitStateError
+
 BASE = "https://fapi.binance.com"
-SOURCE = Path("/Users/ting/Downloads/tradingview_strength_top50.txt")
+SOURCE = Path.home() / "Downloads" / "tradingview_strength_top50.txt"
 
 
 def get(path, params=None):
@@ -18,11 +20,13 @@ def get(path, params=None):
         url += "?" + urllib.parse.urlencode(params)
     for attempt in range(4):
         try:
-            raw = subprocess.check_output(
-                ["curl", "-fsS", "--max-time", "20", "-H", "User-Agent: market-screen/1.0", url],
-                text=True,
-            )
-            return json.loads(raw)
+            command = ["curl", "-fsS", "--max-time", "20", "-H", "User-Agent: market-screen/1.0", url]
+            result = run_public_curl(command, url, runner=subprocess.run)
+            if result.returncode:
+                raise RuntimeError(f'market request failed ({result.returncode})')
+            return json.loads(result.stdout)
+        except (BinanceRateLimitError, BinanceBudgetError, RateLimitStateError):
+            raise
         except Exception:
             if attempt == 3:
                 raise
@@ -188,7 +192,7 @@ def main():
         "source_file": str(SOURCE), "input_count": len(symbols),
         "results": results, "errors": errors,
     }
-    out = Path("/Users/ting/Documents/ChatGPT/New project/strength_analysis.json")
+    out = Path(__file__).resolve().with_name("strength_analysis.json")
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
     print(f"WROTE {out}; rows={len(results)} errors={len(errors)}")
 

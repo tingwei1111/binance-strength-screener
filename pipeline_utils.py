@@ -17,10 +17,32 @@ from typing import Any, Iterator, Sequence
 
 
 DATA_SCHEMA_VERSION = 4
-STRATEGY_VERSION = "2.8.0"
+STRATEGY_VERSION = "2.11.0"
 VERSIONED_SOURCE_FILES = (
+    "strategy_core.py",
+    "scripts/build_rust_core.py",
+    "rust/strategy_core/Cargo.toml",
+    "rust/strategy_core/Cargo.lock",
+    "rust/strategy_core/build.rs",
+    "rust/strategy_core/src/lib.rs",
+    "rust/strategy_core/src/timing.rs",
+    "rust/strategy_core/src/lifecycle.rs",
+    "rust/strategy_core/src/rollover.rs",
+    "rust/strategy_core/src/execution.rs",
+    "plan_rollover.py",
+    "liquidity_ranking.py",
+    "process_control.py",
+    "early_warning.py",
+    "binance_rate_limit.py",
+    "pipeline_postprocess.py",
+    "scheduler_recovery.py",
+    "monitor_recovery.py",
+    "research_nav_cache.py",
+    "research_nav.py",
+    "research_evidence.py",
+    "entry_timing.py",
+    "waiting_comparison.py",
     "execution_audit.py",
-    "position_guard.py",
     "strategy_diagnostics.py",
     "strategy_research.py",
     "entry_quality.py",
@@ -29,7 +51,6 @@ VERSIONED_SOURCE_FILES = (
     "execution_model.py",
     "market_snapshot.py",
     "oi_price_analyzer.py",
-    "position_manager.py",
     "evaluate_shadow_cvd.py",
     "healthcheck.py",
     "scheduler.py",
@@ -86,11 +107,15 @@ def project_code_version(project_dir: Path | None = None) -> str:
 
 def version_metadata(strategy_config: Any | None = None) -> dict[str, Any]:
     """Build the version block embedded in every durable JSON artifact."""
+    from strategy_core import implementation_metadata
+    implementation = implementation_metadata()
     return {
         "data_schema_version": DATA_SCHEMA_VERSION,
         "strategy_version": STRATEGY_VERSION,
         "code_version": project_code_version(),
-        "strategy_config_hash": canonical_sha256(strategy_config or {}),
+        "strategy_config_hash": canonical_sha256({'strategy_config': strategy_config or {},
+                                                  'implementation': implementation}),
+        "implementation": implementation,
     }
 
 

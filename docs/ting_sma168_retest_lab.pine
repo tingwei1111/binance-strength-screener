@@ -1,0 +1,92 @@
+//@version=6
+// Research only. Same order/risk rules as ting_v32_before_c4h.pine.
+// No parameters optimized. End frozen before the request's unfinished 15m bar.
+strategy("Ting SMA168 Retest Lab 20260913", shorttitle="SMA168 Lab", overlay=true, initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.05, slippage=10, margin_long=100, margin_short=100, calc_on_every_history_tick=false, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false, use_bar_magnifier=true, max_bars_back=5000)
+mode = input.string("A: RSI + BB", "Entry rule", options=["A: RSI + BB", "D: SMA168 retest", "E: SMA168 retest rising"])
+fromTime = input.time(timestamp("01 Feb 2026 00:00 +0000"), "Start UTC")
+toTime = input.time(timestamp("13 Sep 2026 09:30 +0000"), "End UTC")
+if timeframe.in_seconds() != 900 or not chart.is_standard
+    runtime.error("Use standard 15-minute candles.")
+fee = 0.0005
+slip = 10 * syminfo.mintick
+inWindow = time >= fromTime and time_close < toTime
+s160 = ta.sma(close, 160)
+s168 = ta.sma(close, 168)
+rsi = ta.rsi(close, 6)
+basis = ta.sma(close, 200)
+dev = 2.0 * ta.stdev(close, 200)
+lower = basis - dev
+upper = basis + dev
+rsiUp = ta.crossover(rsi, 50)
+rsiDown = ta.crossunder(rsi, 50)
+bbUp = ta.crossover(close, lower)
+bbDown = ta.crossunder(close, upper)
+atr = ta.atr(14)
+stopTicksNow = math.max(1, int(math.ceil(atr * 2 / syminfo.mintick)))
+distanceNow = stopTicksNow * syminfo.mintick
+costDistance = close * (2 * fee) + 2 * slip
+costOk = distanceNow >= 3 * costDistance
+stopOk = distanceNow / close * 100 <= 8
+retest = close[1] > s168[1] and low <= s168 and close > s168
+rising = s168 > s168[1]
+rawSignal = mode == "A: RSI + BB" ? bbUp and rsiUp : retest and (mode != "E: SMA168 retest rising" or rising)
+ready = not na(s160) and not na(atr) and not na(lower) and not na(rsi) and (mode == "A: RSI + BB" or not na(s168[1]))
+var int riskTicks = na
+var int signalBar = na
+var int signalTime = na
+var int lastExitBar = na
+var float peak = na
+var bool protected = false
+var int candidates = 0
+var int submitted = 0
+var int costRejected = 0
+var int firstData = time
+var int lastData = na
+newClosed = strategy.closedtrades > nz(strategy.closedtrades[1])
+if newClosed
+    lastExitBar := bar_index
+    n = strategy.closedtrades - 1
+    log.info("TRADE|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}", mode, signalTime, strategy.closedtrades.entry_time(n), strategy.closedtrades.exit_time(n), strategy.closedtrades.entry_price(n), strategy.closedtrades.exit_price(n), strategy.closedtrades.size(n), strategy.closedtrades.profit(n), strategy.closedtrades.commission(n), riskTicks * syminfo.mintick, strategy.closedtrades.exit_comment(n))
+if strategy.position_size == 0
+    peak := na
+    protected := false
+cooldownOk = na(lastExitBar) or bar_index - lastExitBar > 4
+flatOk = strategy.position_size == 0
+eligible = ready and flatOk and cooldownOk and costOk and stopOk and strategy.equity > 0
+submittedNow = barstate.isconfirmed and inWindow and rawSignal and eligible
+if barstate.isconfirmed and inWindow
+    lastData := time_close
+    if rawSignal
+        candidates += 1
+        costRejected += not costOk ? 1 : 0
+if submittedNow
+    submitted += 1
+    signalTime := time
+    signalBar := bar_index
+    riskTicks := stopTicksNow
+    strategy.entry("L", strategy.long)
+    strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * 2.0)), comment_loss="INITIAL_STOP", comment_profit="TARGET")
+if strategy.position_size > 0
+    entryPrice = strategy.position_avg_price
+    distance = riskTicks * syminfo.mintick
+    peak := math.max(nz(peak, entryPrice), high)
+    mfe = (peak - entryPrice) / distance
+    if barstate.isconfirmed and mfe >= 1.5
+        protected := true
+    breakEven = math.ceil((entryPrice * (1 + fee) / (1 - fee) + slip) / syminfo.mintick) * syminfo.mintick
+    activeStop = protected ? math.max(entryPrice - distance, breakEven) : entryPrice - distance
+    activeTarget = entryPrice + int(math.round(riskTicks * 2.0)) * syminfo.mintick
+    if protected
+        strategy.exit("ATR bracket", "L", stop=activeStop, limit=activeTarget, comment_loss="PROTECTION_STOP", comment_profit="TARGET")
+    else
+        strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * 2.0)), comment_loss="INITIAL_STOP", comment_profit="TARGET")
+    thesisExit = rsiDown and bbDown
+    timedOut = bar_index - signalBar >= 96
+    if barstate.isconfirmed and (thesisExit or timedOut)
+        strategy.close("L", comment=timedOut ? "Time exit" : "Thesis exit")
+if time_close >= toTime and strategy.position_size != 0
+    strategy.close_all(comment="Window end", immediately=true)
+plot(s168, "SMA168", color=color.blue, linewidth=2)
+plotshape(submittedNow, title="Confirmed signal", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.tiny)
+if barstate.islastconfirmedhistory
+    log.info("AUDIT|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}", mode, syminfo.tickerid, fromTime, toTime, firstData, lastData, candidates, submitted, costRejected, strategy.closedtrades, strategy.wintrades, strategy.netprofit, strategy.grossprofit, strategy.grossloss, strategy.max_drawdown, strategy.openprofit)

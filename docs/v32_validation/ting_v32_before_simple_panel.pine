@@ -1,0 +1,180 @@
+//@version=6
+// RSI/BB idea by ChartArt. v3.2 compares entry rules against the frozen v3.1 Trial 3.
+strategy("Ting 15m v3.2 - Entry Comparison", shorttitle="Ting v3.2", overlay=true, initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.05, slippage=10, margin_long=100, margin_short=100, calc_on_every_history_tick=false, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false, use_bar_magnifier=true, max_bars_back=5000)
+entryMode = input.string("A: RSI + BB", "進場對照", options=["A: RSI + BB", "B: BB only"], group="研究設定")
+window = input.string("Frozen history", "資料窗口", options=["Frozen history", "Forward only", "Ongoing research"], group="研究設定")
+forwardStart = input.time(timestamp("12 Sep 2026 00:00 +0000"), "新版本觀察起點", group="研究設定")
+costMode = input.string("Legacy 10 ticks", "成本模型", options=["Legacy 10 ticks", "Custom symbol ticks"], group="成本估計")
+costSymbol = input.string("BINANCE:SOPHUSDT.P", "自訂成本適用商品 (完整 ID)", group="成本估計")
+customTicks = input.int(10, "自訂每邊滑價 ticks／待校準", minval=0, group="成本估計")
+customFee = input.float(0.05, "自訂每邊手續費 %", minval=0, maxval=10, step=0.01, group="成本估計")
+showPanel = input.bool(true, "顯示交易狀態", group="畫面")
+showLevels = input.bool(true, "顯示停損與停利", group="畫面")
+showBB = input.bool(false, "顯示策略使用的 BB 下軌", group="畫面")
+logDiag = input.bool(true, "輸出逐筆研究紀錄", group="研究設定")
+legacy = costMode == "Legacy 10 ticks"
+modelTicks = legacy ? 10 : customTicks
+fee = legacy ? 0.0005 : customFee / 100
+slip = modelTicks * syminfo.mintick
+if timeframe.in_seconds() != 900 or not chart.is_standard
+    runtime.error("請使用一般 15 分鐘 K 線。")
+if not legacy and ticker.standard(syminfo.tickerid) != costSymbol
+    runtime.error("自訂成本商品不符：請核對成本適用商品，或切回 Legacy。")
+start = timestamp("01 Feb 2026 00:00 +0000")
+finish = timestamp("08 Sep 2026 11:00 +0000")
+fromTime = window == "Forward only" ? forwardStart : start
+toTime = window == "Frozen history" ? finish : timestamp("01 Jan 2099 00:00 +0000")
+inWindow = time >= fromTime and time_close < toTime
+s160 = ta.sma(close, 160)
+rsi = ta.rsi(close, 6)
+basis = ta.sma(close, 200)
+dev = 2.0 * ta.stdev(close, 200)
+lower = basis - dev
+upper = basis + dev
+rsiUp = ta.crossover(rsi, 50)
+rsiDown = ta.crossunder(rsi, 50)
+bbUp = ta.crossover(close, lower)
+bbDown = ta.crossunder(close, upper)
+atr = ta.atr(14)
+stopTicksNow = math.max(1, int(math.ceil(atr * 2 / syminfo.mintick)))
+distanceNow = stopTicksNow * syminfo.mintick
+costDistance = close * (2 * fee) + 2 * slip
+costOk = distanceNow >= 3 * costDistance
+stopOk = distanceNow / close * 100 <= 8
+rawSignal = bbUp and (entryMode == "B: BB only" or rsiUp)
+ready = not na(s160) and not na(atr) and not na(lower) and not na(rsi)
+var int riskTicks = na
+var int signalBar = na
+var int signalTime = na
+var int lastExitBar = na
+var float signalEstimate = na
+var float signalEquity = na
+var float peak = na
+var bool protected = false
+var bool pendingEntry = false
+var bool pendingExit = false
+var float activeStop = na
+var float activeTarget = na
+var float sumNet = 0.0
+var float sumNetR = 0.0
+var float winR = 0.0
+var float lossR = 0.0
+var int candidates = 0
+var int submitted = 0
+var int filled = 0
+var int costRejects = 0
+var int rsiRejectedBB = 0
+var int[] firstRejects = array.new_int(7, 0)
+f_num(float x) =>
+    na(x) ? "null" : str.tostring(x, "#.##########")
+f_k(string key, float x) =>
+    ',"' + key + '":' + f_num(x)
+f_price(float x) =>
+    na(x) ? "—" : str.tostring(x, format.mintick)
+f_n(float x) =>
+    na(x) ? "—" : str.tostring(x, "#.###")
+meta = ',"revision":"v3.2-20260911","symbol":"' + syminfo.tickerid + '","mode":"' + entryMode + '","window":"' + window + '","cost_mode":"' + costMode + '"' + f_k("model_ticks", modelTicks) + f_k("model_fee_pct", fee * 100)
+newClosed = strategy.closedtrades > nz(strategy.closedtrades[1])
+if strategy.closedtrades - nz(strategy.closedtrades[1]) > 1
+    runtime.error("Multiple closes require per-order metadata.")
+if pendingEntry and (strategy.position_size > 0 or newClosed)
+    filled += 1
+    pendingEntry := false
+if newClosed
+    lastExitBar := bar_index
+    pendingExit := false
+    n = strategy.closedtrades - 1
+    en = strategy.closedtrades.entry_price(n)
+    ex = strategy.closedtrades.exit_price(n)
+    qty = math.abs(strategy.closedtrades.size(n))
+    cashR = riskTicks * syminfo.mintick * qty * syminfo.pointvalue
+    comm = strategy.closedtrades.commission(n)
+    net = (ex - en) * qty * syminfo.pointvalue - comm
+    netR = net / cashR
+    sumNet += net
+    sumNetR += netR
+    winR += math.max(netR, 0)
+    lossR += math.max(-netR, 0)
+    if logDiag
+        log.info("{0}", '{"kind":"trade"' + meta + f_k("signal_time", signalTime) + f_k("entry_time", strategy.closedtrades.entry_time(n)) + f_k("exit_time", strategy.closedtrades.exit_time(n)) + f_k("entry", en) + f_k("exit", ex) + f_k("qty", qty) + f_k("pointvalue", syminfo.pointvalue) + f_k("distance", riskTicks * syminfo.mintick) + f_k("commission", comm) + f_k("net", net) + f_k("tv_profit", strategy.closedtrades.profit(n)) + f_k("net_r", netR) + f_k("risk_equity_pct", cashR / signalEquity * 100) + f_k("mfe_r", strategy.closedtrades.max_runup(n) / cashR) + f_k("mae_r", strategy.closedtrades.max_drawdown(n) / cashR) + f_k("bars", strategy.closedtrades.exit_bar_index(n) - strategy.closedtrades.entry_bar_index(n) + 1) + ',"reason":"' + strategy.closedtrades.exit_comment(n) + '"}')
+if strategy.position_size == 0
+    peak := na
+    protected := false
+    activeStop := na
+    activeTarget := na
+cooldownOk = na(lastExitBar) or bar_index - lastExitBar > 4
+flatOk = strategy.position_size == 0
+eligible = ready and flatOk and cooldownOk and costOk and stopOk and strategy.equity > 0
+submittedNow = barstate.isconfirmed and inWindow and rawSignal and eligible
+if barstate.isconfirmed and inWindow
+    if bbUp and not rsiUp
+        rsiRejectedBB += 1
+    if rawSignal
+        candidates += 1
+        costRejects += not costOk ? 1 : 0
+        bool[] checks = array.from(ready, flatOk, cooldownOk, costOk, stopOk, strategy.equity > 0, true)
+        int first = -1
+        for i = 0 to 6
+            if first == -1 and not array.get(checks, i)
+                first := i
+                array.set(firstRejects, i, array.get(firstRejects, i) + 1)
+        if logDiag
+            log.info("{0}", '{"kind":"candidate"' + meta + f_k("time", time) + f_k("first_reject", first) + f_k("r_price", distanceNow / close) + f_k("r_cost", costDistance > 0 ? distanceNow / costDistance : na) + f_k("cost_ok", costOk ? 1 : 0) + '}')
+if submittedNow
+    submitted += 1
+    signalTime := time
+    signalBar := bar_index
+    signalEstimate := close + slip
+    signalEquity := strategy.equity
+    riskTicks := stopTicksNow
+    pendingEntry := true
+    strategy.entry("L", strategy.long)
+    strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * 2.0)), comment_loss="INITIAL_STOP", comment_profit="TARGET")
+if strategy.position_size > 0
+    entryPrice = strategy.position_avg_price
+    distance = riskTicks * syminfo.mintick
+    peak := math.max(nz(peak, entryPrice), high)
+    mfe = (peak - entryPrice) / distance
+    if barstate.isconfirmed and mfe >= 1.5
+        protected := true
+    breakEven = math.ceil((entryPrice * (1 + fee) / (1 - fee) + slip) / syminfo.mintick) * syminfo.mintick
+    activeStop := protected ? math.max(entryPrice - distance, breakEven) : entryPrice - distance
+    activeTarget := entryPrice + int(math.round(riskTicks * 2.0)) * syminfo.mintick
+    if protected
+        strategy.exit("ATR bracket", "L", stop=activeStop, limit=activeTarget, comment_loss="PROTECTION_STOP", comment_profit="TARGET")
+    else
+        strategy.exit("ATR bracket", "L", loss=riskTicks, profit=int(math.round(riskTicks * 2.0)), comment_loss="INITIAL_STOP", comment_profit="TARGET")
+    thesisExit = rsiDown and bbDown
+    timedOut = bar_index - signalBar >= 96
+    if barstate.isconfirmed and (thesisExit or timedOut)
+        pendingExit := true
+        strategy.close("L", comment=timedOut ? "Time exit" : "Thesis exit")
+if time_close >= toTime and strategy.position_size != 0
+    pendingExit := true
+    strategy.close_all(comment="Window end", immediately=true)
+estimatedQty = strategy.default_entry_qty(signalEstimate)
+estimatedRisk = estimatedQty * syminfo.pointvalue * (riskTicks * syminfo.mintick + signalEstimate * (2 * fee) + 2 * slip)
+missing = rawSignal ? "本棒進場訊號已成立" : not bbUp and (entryMode == "B: BB only" or rsiUp) ? "等待 BB 下軌上穿" : not rsiUp and bbUp ? "等待 RSI 同棒上穿 50" : "等待 RSI 與 BB 同棒上穿"
+gate = not ready ? "資料尚未就緒" : not flatOk ? "已有持倉" : not cooldownOk ? "冷卻中" : not costOk ? "波動不足以通過成本門檻" : not stopOk ? "初始停損超過 8%" : strategy.equity <= 0 ? "權益不足" : "限制通過"
+state = pendingExit ? "模擬出場單已提交" : strategy.position_size > 0 ? protected ? "持倉：保護單已提交" : "持倉：初始風控" : pendingEntry ? "收盤確認／模擬進場單已提交" : not inWindow ? window == "Forward only" and time < fromTime ? "等待新版本觀察起點" : "目前不在研究窗口" : not eligible ? "暫不進場：" + gate : "等待訊號"
+planEntry = pendingEntry ? signalEstimate : strategy.position_size > 0 ? strategy.position_avg_price : na
+planStop = pendingEntry ? signalEstimate - riskTicks * syminfo.mintick : activeStop
+planTarget = pendingEntry ? signalEstimate + math.round(riskTicks * 2.0) * syminfo.mintick : activeTarget
+plot(showLevels ? planStop : na, "停損／待成交時為估計", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(showLevels ? planTarget : na, "停利／待成交時為估計", color=color.green, style=plot.style_linebr, linewidth=2)
+plot(showBB ? lower : na, "BB 下軌（200, 2）", color=color.aqua)
+plotshape(submittedNow, title="收盤確認並提交模擬單", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.tiny, text="確認")
+plot(distanceNow / close * 100, "初始 R / 價格 %", display=display.data_window)
+plot(costDistance > 0 ? distanceNow / costDistance : na, "初始 R / 估計往返成本", display=display.data_window)
+plot(candidates, "窗口候選數", display=display.data_window)
+plot(costRejects, "成本拒絕數（可與其他拒絕重複）", display=display.data_window)
+plot(strategy.closedtrades > 0 ? sumNetR / strategy.closedtrades : na, "平均 Net R", display=display.data_window)
+var table panel = table.new(position.top_right, 2, 9, bgcolor=color.new(color.black, 12))
+if (barstate.islastconfirmedhistory or barstate.islast) and showPanel
+    string[] labels = array.from("v3.2 模擬研究", "最後計算（台北）", "交易狀態", "進場條件／限制", pendingEntry ? "估計進場／未成交" : "模擬成交價", "停損 / 停利", "初始風險估計", "R / 往返成本（須≥3）", "成本估計／成交設定")
+    string[] values = array.from(syminfo.ticker + " · 15m · " + entryMode, str.format_time(time_close, "MM-dd HH:mm", "Asia/Taipei"), state, strategy.position_size > 0 or pendingEntry ? "依原 Trial 3 出場規則管理" : missing + "；" + gate, f_price(planEntry), f_price(planStop) + " / " + f_price(planTarget), pendingEntry ? f_n(estimatedRisk) + " USDT（非保證上限）" : strategy.position_size > 0 ? f_n(math.abs(strategy.position_size) * riskTicks * syminfo.mintick * syminfo.pointvalue) + " USDT（未含成本）" : "訊號提交後計算", f_n(costDistance > 0 ? distanceNow / costDistance : na), str.tostring(modelTicks) + " ticks + " + f_n(fee * 100) + "%（假設）／核對 Properties")
+    for i = 0 to 8
+        table.cell(panel, 0, i, array.get(labels, i), text_color=color.silver, text_size=size.small)
+        table.cell(panel, 1, i, array.get(values, i), text_color=color.white, text_size=size.small, bgcolor=i == 2 ? color.new(strategy.position_size > 0 ? color.green : color.blue, 45) : na)
+if logDiag and barstate.islastconfirmedhistory
+    log.info("{0}", '{"kind":"audit"' + meta + f_k("from_time", fromTime) + f_k("to_time", toTime) + f_k("closed", strategy.closedtrades) + f_k("net", strategy.netprofit) + f_k("sum_net", sumNet) + f_k("gross_profit", strategy.grossprofit) + f_k("gross_loss", strategy.grossloss) + f_k("sum_net_r", sumNetR) + f_k("win_r", winR) + f_k("loss_r", lossR) + f_k("candidates", candidates) + f_k("submitted", submitted) + f_k("filled", filled) + f_k("cost_rejects_independent", costRejects) + f_k("first_reject_total", array.sum(firstRejects)) + f_k("bb_without_rsi", rsiRejectedBB) + ',"execution_costs":"Properties; verify separately","funding":"not included"}')

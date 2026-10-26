@@ -1,0 +1,4 @@
+*.so
+*.pyd
+strategy_core_build.json
+

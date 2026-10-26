@@ -6,8 +6,8 @@ keeps the execution decision separate: candidates are persisted as ``PENDING``
 and only become ``READY`` after a fresh futures quote/depth snapshot and a
 closed 15-minute confirmation candle.
 
-This module never submits exchange orders.  It produces an auditable,
-idempotent execution state that a future order adapter can consume.
+This module never submits exchange orders or creates positions. It produces an
+auditable, idempotent entry observation for research and manual review.
 """
 
 from __future__ import annotations
@@ -23,10 +23,11 @@ from typing import Any, Callable, Iterable, Mapping
 from derivatives_enrichment import fetch_json, futures_url
 from execution_model import model_long_entry, model_long_exit
 from pipeline_utils import PipelineBusyError, atomic_write_json, exclusive_lock, parse_utc
-from signal_lifecycle import Signal, EntryMode, from_mapping, decide, expire, record, execution_receipt
+from signal_lifecycle import Signal, EntryMode, from_mapping, decide, expire, record
 from dataclasses import asdict
 from execution_audit import (MODEL_VERSION, QuoteError, validate_depth, quantity_fill,
-                             validate_entry_clock, entry_costs, decision_trace, utc_ms)
+                             entry_costs, decision_trace, utc_ms)
+from strategy_diagnostics import build_entry_screening
 
 
 PENDING_SCHEMA_VERSION = 1
@@ -81,6 +82,18 @@ def finite(value: Any) -> float | None:
 
 
 def round_quantity(value: float, step: Any) -> float:
+    import strategy_core
+    if strategy_core.backend() == 'python' or not strategy_core.native_decimal_context():
+        return _round_quantity_python(value, step)
+    try:
+        return strategy_core.call('round_quantity', value=str(value), step=str(step), fallback_value=round(value, 10))
+    except ValueError as error:
+        if str(error) != 'DECIMAL_RANGE_UNSUPPORTED':
+            raise
+        return _round_quantity_python(value, step)
+
+
+def _round_quantity_python(value: float, step: Any) -> float:
     """Round a quantity down to the exchange step without float drift."""
     try:
         increment = Decimal(str(step))
@@ -232,6 +245,7 @@ def arm_candidates(
                 "entry_zone_high": row.get("entry_zone_high"),
                 "initial_stop": row.get("initial_stop"),
                 "futures_step_size": row.get("futures_step_size"),
+                "futures_tick_size": row.get("futures_tick_size"),
                 "recommended_notional_usdt": row.get("recommended_notional_usdt"),
                 "base_notional_cap_usdt": row.get("recommended_notional_usdt"),
                 "market_regime_state": metadata.get("market_regime", {}).get("state", "unknown"),
@@ -251,6 +265,29 @@ def arm_candidates(
         source = source_by_symbol.get(str(candidate['symbol']), {})
         reference = finite(source.get('close'))
         atr = finite(source.get('atr14'))
+        from entry_timing import (make_plan, ENTRY_PLAN_VERSION, CURRENT_ENTRY_PLAN_VERSION,
+                                  REVISED_PLAN_VERSIONS, TIMING_VERSION)
+        if 'ema20_slope_atr' in source:
+            strategy = metadata.get('versions', {}).get('strategy_version')
+            version = (CURRENT_ENTRY_PLAN_VERSION if strategy == '2.11.0' else
+                       ENTRY_PLAN_VERSION if strategy == '2.10.0' else TIMING_VERSION)
+            candidate['timing_plan'] = make_plan(source, int(armed_time.timestamp()*1000), timing_version=version)
+            if version in REVISED_PLAN_VERSIONS:
+                mode = candidate['timing_plan']['entry_mode']
+                candidate['support_zone'] = {'low': candidate['entry_zone_low'], 'high': candidate['entry_zone_high']}
+                if mode == 'OBSERVE':
+                    candidate.update(status='OBSERVING', entry_status='observation_only')
+                else:
+                    candidate['entry_status'] = 'waiting_timing_trigger'
+                candidate['timing_trigger'] = dict(version=version, mode=mode, ready=False,
+                    reason='WAIT_PREPARATION' if mode == 'OBSERVE' else
+                    'WAIT_BOX_BREAKOUT' if mode == 'BREAKOUT' else 'WAIT_PULLBACK_ZONE', trigger_price=None)
+        candidate['timing_context'] = source.get('timing_context', {})
+        candidate['rank_tracking'] = source.get('rank_tracking', {})
+        candidate['ema20'] = source.get('ema20')
+        candidate['atr14'] = source.get('atr14')
+        candidate['ema20_slope_atr'] = source.get('ema20_slope_atr')
+        candidate['resistance_levels_4h'] = source.get('resistance_levels_4h', [])
         from pipeline_utils import canonical_sha256
         candidate['plan_id'] = canonical_sha256({
             'candidate_id': candidate['candidate_id'], 'version': metadata.get('versions'),
@@ -258,6 +295,7 @@ def arm_candidates(
             'stop': candidate['initial_stop'], 'expires': candidate['expires_utc'],
         })
         if reference and atr:
+            mode = (candidate.get('timing_plan') or {}).get('entry_mode')
             candidate['lifecycle'] = asdict(Signal(
                 signal_id=candidate['candidate_id'] + ':' + str(metadata.get('versions', {}).get('strategy_config_hash', 'legacy')),
                 strategy_version=str(metadata.get('versions', {}).get('strategy_version', 'legacy')),
@@ -268,7 +306,9 @@ def arm_candidates(
                 entry_zone_low=float(candidate['entry_zone_low']),
                 entry_zone_high=float(candidate['entry_zone_high']),
                 invalidation_price=float(candidate['initial_stop']),
-                entry_mode=EntryMode.BREAKOUT if source.get('trade_setup') == 'volume_breakout' else EntryMode.PULLBACK,
+                entry_mode=(EntryMode(mode) if mode in {'BREAKOUT', 'PULLBACK'} else EntryMode.PULLBACK
+                            if mode == 'OBSERVE' else EntryMode.BREAKOUT
+                            if source.get('trade_setup') == 'volume_breakout' else EntryMode.PULLBACK),
             ))
     return {
         "schema_version": PENDING_SCHEMA_VERSION,
@@ -293,7 +333,7 @@ def merge_pre_breakout(metadata: Mapping[str, Any], rows: list[dict[str, Any]],
     """
     from math import ceil, floor
     lookup = {row['symbol']: row for row in rows}
-    existing = {row['symbol'] for row in pending['candidates']}
+    existing = {row['symbol'] for row in pending['candidates'] if row.get('status') != 'OBSERVING'}
     plans = []
     for watch in watchlist:
         if watch['symbol'] in existing:
@@ -320,15 +360,36 @@ def merge_pre_breakout(metadata: Mapping[str, Any], rows: list[dict[str, Any]],
                    prior_high_20=trigger, entry_zone_low=trigger, entry_zone_high=high,
                    initial_stop=stop, recommended_notional_usdt=notional, risk_budget_usdt=budget,
                    final_risk_multiplier=multiplier, execution_ready=False, entry_status='waiting_15m_confirmation')
+        if watch.get('setup_category') == 'strong_pullback':
+            # A pullback watch waits in its support zone, not above the box.
+            row.update(trade_setup='healthy_pullback',
+                       entry_zone_low=float(watch['entry_zone_low']),
+                       entry_zone_high=float(watch['entry_zone_high']))
         plans.append(row)
     armed = arm_candidates(metadata, plans, armed_at=parse_utc(pending['armed_utc']))
-    pending['candidates'].extend(armed['candidates'])
+    by_symbol = {row['symbol']: row for row in pending['candidates']}
+    for row in armed['candidates']:
+        prior = by_symbol.get(row['symbol'])
+        if prior is None or (prior.get('status') == 'OBSERVING' and row.get('status') != 'OBSERVING'):
+            by_symbol[row['symbol']] = row
+    pending['candidates'] = list(by_symbol.values())
     pending['candidates'].sort(key=lambda row: (row['strength_rank'], row['symbol']))
     pending['candidate_count'] = len(pending['candidates'])
     return pending
 
 
 def _recalculate_size(candidate: dict[str, Any], fill_price: float, exit_slippage_bps: float) -> None:
+    import strategy_core
+    if strategy_core.backend() == 'python':
+        return _recalculate_size_python(candidate, fill_price, exit_slippage_bps)
+    size = strategy_core.call('risk_size', candidate=candidate, fill_price=fill_price, exit_slippage_bps=exit_slippage_bps)
+    quantity = round_quantity(size['base_quantity'], candidate.get('futures_step_size'))
+    candidate['recommended_quantity'] = quantity
+    candidate['recommended_notional_usdt'] = round(quantity * fill_price, 8)
+    candidate['estimated_loss_at_stop_usdt'] = round(quantity * size['loss_per_unit'], 8)
+
+
+def _recalculate_size_python(candidate: dict[str, Any], fill_price: float, exit_slippage_bps: float) -> None:
     """Recompute notional/quantity using the current fill, not the 4H midpoint."""
     stop = finite(candidate.get("initial_stop")) or 0.0
     budget = finite(candidate.get("risk_budget_usdt")) or 0.0
@@ -346,6 +407,22 @@ def _recalculate_size(candidate: dict[str, Any], fill_price: float, exit_slippag
     candidate["recommended_quantity"] = quantity
     candidate["recommended_notional_usdt"] = round(quantity * fill_price, 8)
     candidate["estimated_loss_at_stop_usdt"] = round(quantity * loss_per_unit, 8)
+
+
+def size_rollover_reference(candidate: dict[str, Any]) -> None:
+    """Size a carried plan at its fixed zone ceiling; this is not a fill quote."""
+    from plan_rollover import validate_rollover_candidate
+    if not candidate.get('rollover') or not validate_rollover_candidate(candidate):
+        raise ValueError('ROLLOVER_EVIDENCE_INVALID')
+    price = finite(candidate.get('entry_zone_high'))
+    if price is None:
+        raise ValueError('ROLLOVER_SIZE_REFERENCE_MISSING')
+    _recalculate_size(candidate, price, MIN_STOP_EXECUTION_SLIPPAGE_BPS)
+    candidate['sizing_reference'] = {
+        'source': 'fixed_zone_upper_bound_not_executable_quote',
+        'price': price, 'stop': candidate['initial_stop'],
+        'requires_fresh_quantity_depth_check': True,
+    }
 
 
 def _evaluate_pending_candidate(
@@ -451,9 +528,55 @@ def evaluate_pending_candidate(candidate: Mapping[str, Any], *, quote: Mapping[s
                                depth: Mapping[str, Any], candles: Iterable[Any],
                                observed_at: datetime) -> dict[str, Any]:
     candles = list(candles)
+    from entry_timing import (trigger, price_context, REVISED_PLAN_VERSIONS,
+                              CURRENT_ENTRY_PLAN_VERSION, retest_zone, zone_revision)
+    candidate = dict(candidate)
+    plan = candidate.get('timing_plan') or {}
+    from plan_rollover import validate_rollover_candidate
+    if not validate_rollover_candidate(candidate):
+        raise QuoteError('ROLLOVER_EVIDENCE_INVALID')
+    timing = None
+    if plan.get('timing_version') in REVISED_PLAN_VERSIONS:
+        if plan.get('entry_mode') == 'OBSERVE':
+            expired = observed_at >= parse_utc(candidate['expires_utc'])
+            candidate.update(status='EXPIRED' if expired else 'OBSERVING',
+                             entry_status='expired' if expired else 'observation_only', execution_ready=False,
+                             entry_15m_confirmed=False, last_checked_utc=iso_utc(observed_at))
+            return candidate
+        mode = (candidate.get('lifecycle') or {}).get('entry_mode', 'PULLBACK')
+        timing = trigger(plan, candles, int(observed_at.timestamp()*1000), mode)
+        zone = retest_zone(plan, timing)
+        if zone:
+            expected = zone_revision(str(candidate['plan_id']), zone)
+            saved = candidate.get('entry_zone_revision')
+            if saved and any(saved.get(k) != value for k, value in expected.items()):
+                raise QuoteError('RETEST_ZONE_MISMATCH')
+            candidate['entry_zone_revision'] = saved or dict(expected, first_observed_utc=iso_utc(observed_at))
+            candidate.update(entry_zone_low=zone['entry_zone_low'], entry_zone_high=zone['entry_zone_high'])
+            if candidate.get('initial_stop') != plan['initial_stop']:
+                raise QuoteError('ORIGINAL_STOP_CHANGED')
+            if candidate.get('lifecycle'):
+                candidate['lifecycle'] = dict(candidate['lifecycle'], entry_zone_low=zone['entry_zone_low'],
+                                              entry_zone_high=zone['entry_zone_high'])
     result = _evaluate_pending_candidate(candidate, quote=quote, depth=depth,
                                          candles=candles, observed_at=observed_at)
     result['breakout_quality'] = breakout_quality_diagnostics(candles, observed_at=observed_at)
+    if candidate.get('timing_plan'):
+        mode = (candidate.get('lifecycle') or {}).get('entry_mode', 'PULLBACK')
+        timing = timing or trigger(candidate['timing_plan'], candles, int(observed_at.timestamp()*1000), mode)
+        result['timing_trigger'] = timing
+        result['timing_context'] = price_context(candidate, finite(result.get('simulated_entry_price')))
+        if timing['ready']:
+            result['entry_15m_confirmed'] = True
+            if result.get('entry_status') == 'waiting_15m_confirmation':
+                result.update(status='READY', execution_ready=True, entry_status='ready', last_error=None)
+        # New versioned plans require their specific trigger in addition to the
+        # original liquidity/risk checks. Old saved plans keep their old rules.
+        if not timing['ready']:
+            result.update(execution_ready=False, entry_15m_confirmed=False)
+            result['timing_wait_only'] = result.get('entry_status') in {'ready','waiting_15m_confirmation'}
+            if result['timing_wait_only']:
+                result['entry_status'] = 'waiting_timing_trigger'
     if candidate.get('lifecycle'):
         state = expire(from_mapping(candidate['lifecycle']), at=observed_at)
         price = finite(result.get('simulated_entry_price')) or finite(quote.get('askPrice'))
@@ -470,7 +593,18 @@ def evaluate_pending_candidate(candidate: Mapping[str, Any], *, quote: Mapping[s
             if not result['execution_ready']:
                 result['entry_status'] = ('waiting_pullback' if state.price_condition == 'EXTENDED'
                                           else state.decision_reason.lower())
+                if result.get('timing_wait_only') and result['status'] == 'PENDING':
+                    result['entry_status'] = 'waiting_timing_trigger'
         result['lifecycle'] = asdict(state)
+    if (result.get('timing_trigger') or {}).get('reason') == 'STRUCTURE_INVALIDATED':
+        result.update(status='REJECTED', execution_ready=False, entry_status='structure_invalidated')
+        if result.get('lifecycle'):
+            result['lifecycle'].update(signal_state='INVALIDATED', entry_state='WAIT', decision_reason='STRUCTURE_INVALIDATED')
+    if plan.get('timing_version') in REVISED_PLAN_VERSIONS and result.get('execution_ready'):
+        from entry_timing import validate_timing_entry
+        closed = [b for b in candles if int(b[6]) < observed_at.timestamp()*1000]
+        result['confirmation_bar_close_utc'] = utc_ms(max(int(b[6]) for b in closed))
+        validate_timing_entry(result, int(observed_at.timestamp()*1000), candles=candles)
     from entry_quality import assess_entry
     result.update(assess_entry(result, observed_at))
     if result['entry_policy_allowed'] is False and result.get('status') in {'PENDING', 'READY'}:
@@ -482,7 +616,23 @@ def evaluate_pending_candidate(candidate: Mapping[str, Any], *, quote: Mapping[s
         if state.entry_state == EntryState.READY:
             result['lifecycle'] = asdict(replace(state, entry_state=EntryState.WAIT,
                                                decision_reason=result['entry_status'].upper()))
+    if plan.get('timing_version') == CURRENT_ENTRY_PLAN_VERSION and result.get('execution_ready'):
+        # A once-executable research opportunity must not reappear next cycle
+        # as a new child merely because its latest quote has left the zone.
+        result.setdefault('first_ready_utc', iso_utc(observed_at))
     return result
+
+
+def _apply_entry_policy(candidate: dict[str, Any], directory: Path) -> None:
+    from entry_quality import apply_promoted_policy
+    apply_promoted_policy(candidate, directory / 'active_entry_policy.json')
+    if candidate.get('lifecycle') and not candidate['execution_ready']:
+        from dataclasses import replace
+        from signal_lifecycle import EntryState
+        signal = from_mapping(candidate['lifecycle'])
+        if signal.entry_state == EntryState.READY:
+            candidate['lifecycle'] = asdict(replace(signal, entry_state=EntryState.WAIT,
+                decision_reason=candidate['entry_status'].upper()))
 
 
 def watch_pending(
@@ -493,20 +643,34 @@ def watch_pending(
     fetcher: Fetcher = fetch_json,
     commit_path: Path | None = None,
 ) -> dict[str, Any]:
+    import strategy_core
+    strategy_core.validate_runtime()
+    payload = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else None
+    versions = payload.get('strategy_versions', {}) if payload is not None else {
+        'implementation': strategy_core.implementation_metadata()}
+    with strategy_core.using_saved_implementation(versions) as implementation:
+        return _watch_pending(state_path, output_path, observed_at=observed_at, fetcher=fetcher,
+                              commit_path=commit_path, payload=payload, implementation=implementation)
+
+
+def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path, payload, implementation):
     """Refresh pending candidates and write an atomic READY output."""
-    if not state_path.exists():
+    if payload is None:
         payload = {
+            "implementation_used": implementation,
             "schema_version": PENDING_SCHEMA_VERSION,
             "status": "idle",
             "candidate_count": 0,
             "candidates": [],
             "checked_utc": iso_utc(observed_at or utc_now()),
+            "monitoring": {"status": "idle", "attempted_count": 0,
+                           "succeeded_count": 0, "failed_count": 0,
+                           "retry_at": None, "error_types": []},
         }
         atomic_write_json(output_path, payload)
         if commit_path:
             refresh_commit_marker(commit_path, state_path)
         return payload
-    payload = json.loads(state_path.read_text(encoding="utf-8"))
     now = observed_at or utc_now()
     ledger = sqlite3.connect(state_path.parent / 'signal_lifecycle.sqlite3', timeout=30)
     exists = ledger.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lifecycle_signals'").fetchone()
@@ -533,8 +697,10 @@ def watch_pending(
                         source.update(status='EXPIRED' if prior['signal_state'] == 'EXPIRED' else 'REJECTED',
                                       execution_ready=False)
             record(ledger, from_mapping(source['lifecycle']))
-    recover_fill_receipts(payload, state_path.parent/'binance_research.sqlite3', at=now)
     checked: list[dict[str, Any]] = []
+    attempted = succeeded = failed = 0
+    retry_at = None
+    error_types: set[str] = set()
     for source in payload.get("candidates", []):
         candidate = dict(source)
         if candidate.get("status") not in {"PENDING", "READY"}:
@@ -542,11 +708,16 @@ def watch_pending(
             continue
         symbol = str(candidate.get("symbol") or "")
         if not symbol:
+            attempted += 1
+            failed += 1
+            error_types.add('MissingSymbol')
             candidate.update(status="REJECTED", last_error="symbol missing")
             checked.append(candidate)
             continue
         try:
+            attempted += 1
             if now >= parse_utc(str(candidate['expires_utc'])):
+                attempted -= 1
                 candidate.update(status='EXPIRED', entry_status='expired', execution_ready=False,
                                  last_checked_utc=iso_utc(now), last_error='candidate TTL expired')
                 if candidate.get('lifecycle'):
@@ -555,7 +726,12 @@ def watch_pending(
                 checked.append(candidate)
                 continue
             # Observe the closed-bar decision before requesting an executable quote.
-            candles = fetcher(futures_url("/fapi/v1/klines", symbol=symbol, interval="15m", limit=22))
+            # v3 replays the original plan through at most eight hours, including
+            # the preceding 20 bars needed to validate an earlier volume cross.
+            from entry_timing import CURRENT_ENTRY_PLAN_VERSION
+            history_limit = (64 if (candidate.get('timing_plan') or {}).get('timing_version')
+                             == CURRENT_ENTRY_PLAN_VERSION else 22)
+            candles = fetcher(futures_url("/fapi/v1/klines", symbol=symbol, interval="15m", limit=history_limit))
             confirmation_received = observed_at or utc_now()
             closed = [bar for bar in candles if int(bar[6]) < confirmation_received.timestamp() * 1000]
             if not closed:
@@ -566,26 +742,27 @@ def watch_pending(
             validate_depth(depth, received, after_ms=confirmation_ms)
             quote = {'askPrice': depth['asks'][0][0], 'bidPrice': depth['bids'][0][0]}
             checked_at = observed_at or utc_now()
-            candidate['observation_phase'] = 'decision'
-            candidate = evaluate_pending_candidate(
-                candidate, quote=quote, depth=depth, candles=candles, observed_at=checked_at
-            )
-            candidate.update(market_event_time=utc_ms(depth.get('T', depth.get('E'))),
+            evidence = dict(market_event_time=utc_ms(depth.get('T', depth.get('E'))),
                              received_at=iso_utc(received), decision_at=iso_utc(checked_at),
                              confirmation_bar_close_utc=utc_ms(confirmation_ms),
                              confirmation_received_at=iso_utc(confirmation_received),
                              execution_quote_valid=True, execution_depth=depth,
                              quote_observed_utc=iso_utc(checked_at))
-            from entry_quality import apply_promoted_policy
-            apply_promoted_policy(candidate,state_path.parent/'active_entry_policy.json')
-            if candidate.get('lifecycle') and not candidate['execution_ready']:
-                from dataclasses import replace
-                from signal_lifecycle import EntryState
-                signal=from_mapping(candidate['lifecycle'])
-                if signal.entry_state == EntryState.READY:
-                    candidate['lifecycle']=asdict(replace(signal,entry_state=EntryState.WAIT,
-                                                        decision_reason=candidate['entry_status'].upper()))
+            candidate['observation_phase'] = 'decision'
+            candidate = evaluate_pending_candidate(
+                candidate, quote=quote, depth=depth, candles=candles, observed_at=checked_at)
+            candidate.update(evidence)
+            _apply_entry_policy(candidate, state_path.parent)
+            succeeded += 1
         except Exception as exc:  # Keep candidate pending; next 15m tick retries it.
+            failed += 1
+            error_types.add(type(exc).__name__)
+            deadline = finite(getattr(exc, 'retry_at', None))
+            delay = finite(getattr(exc, 'retry_after', None))
+            if deadline is None and delay is not None and delay > 0:
+                deadline = (observed_at or utc_now()).timestamp() + delay
+            if deadline is not None:
+                retry_at = max(retry_at or 0, deadline)
             candidate.update(
                 status="PENDING",
                 execution_ready=False, execution_quote_valid=False,
@@ -610,19 +787,32 @@ def watch_pending(
     updated = dict(payload)
     updated.update(
         {
+            "implementation_used": implementation,
             "status": "ready" if ready else "pending" if checked else "idle",
             "checked_utc": iso_utc(now),
             "candidate_count": len(checked),
             "ready_count": len(ready),
             "candidates": checked,
+            "monitoring": {
+                "status": ('partial' if succeeded else 'unavailable') if failed else
+                          'complete' if attempted else 'idle',
+                "attempted_count": attempted, "succeeded_count": succeeded,
+                "failed_count": failed, "retry_at": retry_at,
+                "error_types": sorted(error_types),
+            },
         }
     )
+    from early_warning import read_json as read_early_warning
+    updated['entry_screening'] = build_entry_screening(
+        updated, updated, observed_at=observed_at or utc_now(),
+        early_warning=read_early_warning(state_path.parent / 'early_warning.json'))
     atomic_write_json(state_path, updated)
     atomic_write_json(
         output_path,
         {
             "schema_version": PENDING_SCHEMA_VERSION,
             "status": updated.get("status"),
+            "implementation_used": implementation,
             "execution_id": updated.get("execution_id"),
             "signal_bar_close_utc": updated.get("signal_bar_close_utc"),
             "checked_utc": updated.get("checked_utc"),
@@ -635,155 +825,20 @@ def watch_pending(
     return updated
 
 
-def recover_fill_receipts(payload, database_path: Path, *, at: datetime) -> None:
-    """The durable position receipt wins over stale JSON, even after closing."""
-    if not database_path.exists():
-        return
-    from contextlib import closing
-    from dataclasses import replace
-    from signal_lifecycle import EntryState, SignalState
-    with closing(sqlite3.connect(database_path)) as db:
-        db.row_factory = sqlite3.Row
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='positions'").fetchone():
-            return
-        for item in payload.get('candidates', []):
-            run_id = 'pending:' + str(item.get('plan_id') or item['candidate_id'])
-            receipt = db.execute('SELECT * FROM positions WHERE entry_run_id=? AND symbol=?',
-                                 (run_id, item['symbol'])).fetchone()
-            if not receipt:
-                continue
-            item.update(status='ENTERED', execution_ready=False, entry_status='simulated_entered',
-                        position_id=receipt['position_id'], fill_at=receipt['entry_time_utc'],
-                        simulated_entry_price=receipt['entry_price'],
-                        recommended_notional_usdt=receipt['original_size_notional'])
-            if item.get('lifecycle'):
-                signal = from_mapping(item['lifecycle'])
-                state = replace(signal, entry_state=EntryState.ENTERED,
-                                order_state='CLOSED' if receipt['status']=='CLOSED' else 'FILLED',
-                                signal_state=SignalState.CLOSED if receipt['status']=='CLOSED' else SignalState.ACTIVE,
-                                as_of_timestamp=max(at, parse_utc(signal.as_of_timestamp)).isoformat(),
-                                decision_reason='SIMULATED_FILL_RECEIPT_RECOVERED')
-                item['lifecycle'] = asdict(state)
-                with closing(sqlite3.connect(database_path.parent/'signal_lifecycle.sqlite3')) as ledger, ledger:
-                    record(ledger, state)
-
-
-def reconcile_ready_positions(
-    state_payload: Mapping[str, Any], *, ranking_path: Path, derivatives_path: Path,
-    database_path: Path, output_path: Path, strict: bool = True,
-    observed_at: datetime | None = None,
-) -> dict[str, Any] | None:
-    """Reserve capacity and commit each simulated fill in one SQLite transaction."""
-    from contextlib import closing
-    from position_manager import PositionManager
-    at = observed_at or utc_now()
-    recover_fill_receipts(state_payload, database_path, at=at)
-    ready = [row for row in state_payload.get('candidates', [])
-             if row.get('status') == 'READY' and row.get('execution_ready') is True]
-    if not ready or not ranking_path.exists() or not derivatives_path.exists():
-        return None
-    ranking = json.loads(ranking_path.read_text())
-    derivatives = json.loads(derivatives_path.read_text())
-    metadata = ranking.get('metadata', {})
-    lookup = {row['symbol']: row for row in ranking.get('ranking', [])}
-    summary = None
-    with closing(sqlite3.connect(database_path, timeout=30)) as db:
-        manager = PositionManager(db)
-        for candidate in sorted(ready, key=lambda row: (int(row.get('strength_rank') or 999999), row['symbol'])):
-            try:
-                if strict:
-                    if (state_payload.get('execution_id') != metadata.get('execution_id')
-                            or state_payload.get('signal_bar_close_utc') != metadata.get('signal_bar_close_utc')
-                            or derivatives.get('metadata', {}).get('execution_id') != metadata.get('execution_id')):
-                        raise QuoteError('SCAN_LINEAGE_MISMATCH')
-                    validate_entry_clock(candidate, observed_at or utc_now())
-                    validate_depth(candidate['execution_depth'], observed_at or utc_now())
-                db.execute('BEGIN IMMEDIATE')
-                active = [dict(row) for row in db.execute("SELECT * FROM positions WHERE status IN ('OPEN','REDUCE')")]
-                if strict:
-                    guard_path = database_path.parent/'position_guard_status.json'
-                    if not guard_path.exists():
-                        raise QuoteError('POSITION_PROTECTION_UNAVAILABLE')
-                    guard = json.loads(guard_path.read_text())
-                    if guard.get('status') != 'healthy' or not 0 <= (at-parse_utc(guard['observed_at'])).total_seconds() <= 60:
-                        raise QuoteError('POSITION_PROTECTION_DEGRADED')
-                limits = metadata.get('portfolio_risk', {})
-                gross_cap = float(limits.get('portfolio_notional_cap_usdt', 10000))
-                beta_cap = float(limits.get('btc_beta_notional_cap_usdt', 10000))
-                cluster = candidate.get('correlation_cluster')
-                gross = sum(row['size_notional'] for row in active)
-                beta_used = sum(row['size_notional'] * abs(float(lookup.get(row['symbol'], {}).get('beta_to_btc') or 1)) for row in active)
-                cluster_used = sum(row['size_notional'] for row in active
-                                   if lookup.get(row['symbol'], {}).get('correlation_cluster') == cluster)
-                beta = abs(float(candidate.get('beta_to_btc') or 1))
-                cap = min(float(candidate['recommended_notional_usdt']), max(0, gross_cap-gross),
-                          max(0, beta_cap-beta_used)/beta,
-                          gross_cap*float(limits.get('single_symbol_weight_cap', .3)),
-                          max(0, gross_cap*float(limits.get('correlation_cluster_weight_cap', .5))-cluster_used))
-                existing = any(row['symbol']==candidate['symbol'] for row in active)
-                if existing or len(active) >= 3 or cap <= 0:
-                    candidate.update(status='PENDING', execution_ready=False,
-                                     entry_status='waiting_existing_position' if existing else 'waiting_portfolio')
-                    candidate['why_not'] = list(dict.fromkeys(candidate.get('why_not', []) +
-                                                              ['EXISTING_POSITION' if existing else 'PORTFOLIO_CAPACITY']))
-                    db.rollback()
-                    continue
-                candidate['base_notional_cap_usdt'] = cap
-                _recalculate_size(candidate, float(candidate['simulated_entry_price']), float(candidate.get('exit_slippage_bps') or 0))
-                if not candidate['recommended_quantity']:
-                    raise QuoteError('ZERO_ALLOCATED_QUANTITY')
-                if strict:
-                    # Allocation may reduce size: price precisely that quantity.
-                    fill = quantity_fill(candidate['execution_depth'], candidate['recommended_quantity'], 'BUY')
-                    candidate.update(simulated_entry_price=fill['price'], recommended_notional_usdt=fill['notional'],
-                                     entry_slippage_bps=fill['slippage_bps'])
-                    if not candidate['entry_zone_low'] <= fill['price'] <= candidate['entry_zone_high']:
-                        raise QuoteError('ALLOCATED_FILL_OUTSIDE_ZONE')
-                    if fill['price'] <= candidate['initial_stop']:
-                        raise QuoteError('INVALID_ALLOCATED_STOP')
-                    validate_entry_clock(candidate, observed_at or utc_now())
-                candidate['fill_at'] = (observed_at or utc_now()).isoformat()
-                candidate['entry_costs'] = entry_costs(candidate)
-                row = dict(lookup[candidate['symbol']], **candidate)
-                row.update(quality_long_pick=True, execution_ready=True, entry_status='ready',
-                           execution_quote_time_utc=candidate['fill_at'])
-                run_id = 'pending:' + str(candidate.get('plan_id') or candidate['candidate_id'])
-                summary = manager.reconcile(run_id=run_id, event_time_utc=candidate['fill_at'],
-                                            ranking_rows=[row], derivative_rows=[],
-                                            market_regime=metadata.get('market_regime', {}).get('state', 'unknown'),
-                                            evaluate_existing=False)
-                # manager.reconcile commits the transaction including capacity.
-            except (QuoteError, ValueError, KeyError, TypeError) as exc:
-                db.rollback()
-                candidate.update(status='PENDING', execution_ready=False, entry_status='waiting_data',
-                                 last_error=str(exc))
-                candidate['why_not'] = list(dict.fromkeys(candidate.get('why_not', [])+[str(exc)]))
-            finally:
-                candidate['decision_trace'] = decision_trace(candidate)
-    recover_fill_receipts(state_payload, database_path, at=observed_at or utc_now())
-    for candidate in state_payload.get('candidates', []):
-        candidate['decision_trace'] = decision_trace(candidate)
-    if summary:
-        atomic_write_json(output_path, summary)
-    return summary
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=Path("data/pending_execution.json"))
     parser.add_argument("--output", type=Path, default=Path("data/execution_ready.json"))
-    parser.add_argument("--ranking", type=Path, default=Path("data/binance_strength_ranking.json"))
-    parser.add_argument("--derivatives", type=Path, default=Path("data/binance_derivatives_top50.json"))
-    parser.add_argument("--database", type=Path, default=Path("data/binance_research.sqlite3"))
-    parser.add_argument("--position-output", type=Path, default=Path("data/position_state.json"))
     parser.add_argument("--commit", type=Path, default=Path("data/data_commit.json"))
     parser.add_argument("--lock", type=Path, default=Path("data/.daily_pipeline.lock"))
-    parser.add_argument('--notify', action='store_true', help='Send changed READY/ENTERED observations to Telegram')
+    parser.add_argument("--monitor-execution-id", help="Scheduler invocation identity for its result receipt.")
+    parser.add_argument("--monitor-result", type=Path, help="Structured monitor result receipt path.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    started = utc_now()
     try:
         with exclusive_lock(args.lock):
             result = watch_pending(args.state, args.output, commit_path=args.commit)
@@ -792,80 +847,33 @@ def main() -> int:
             from entry_research import record_observations, build_report
             research_db = args.state.parent / 'signal_lifecycle.sqlite3'
             record_observations(research_db, result)
-            try:
-                reconcile_ready_positions(
-                    result,
-                    ranking_path=args.ranking,
-                    derivatives_path=args.derivatives,
-                    database_path=args.database,
-                    output_path=args.position_output,
-                )
-                result['ready_count'] = sum(row.get('status') == 'READY' for row in result.get('candidates', []))
-                result['status'] = 'ready' if result['ready_count'] else 'pending' if any(
-                    row.get('status') == 'PENDING' for row in result.get('candidates', [])) else 'idle'
-                atomic_write_json(args.state, result)
-                atomic_write_json(args.output, {
-                    'schema_version': PENDING_SCHEMA_VERSION, 'checked_utc': result.get('checked_utc'),
-                    'status': result['status'],
-                    'execution_id': result.get('execution_id'), 'ready_count': result['ready_count'],
-                    'candidates': [row for row in result.get('candidates', []) if row.get('status') == 'READY'],
-                })
-                refresh_commit_marker(args.commit, args.state)
-            except Exception as exc:
-                # Preserve READY state even if the research database is
-                # temporarily locked; the next 15m tick can retry it.
-                result["position_error"] = str(exc)
-                atomic_write_json(args.state, result)
-                refresh_commit_marker(args.commit, args.state)
-            for candidate in result.get('candidates', []):
-                candidate['observation_phase'] = 'allocation'
-            record_observations(research_db, result)
+            result['ready_count'] = sum(row.get('status') == 'READY' for row in result.get('candidates', []))
+            result['status'] = 'ready' if result['ready_count'] else 'pending' if any(
+                row.get('status') == 'PENDING' for row in result.get('candidates', [])) else 'idle'
+            from early_warning import read_json as read_early_warning
+            result['entry_screening'] = build_entry_screening(
+                result, result, early_warning=read_early_warning(args.state.parent / 'early_warning.json'))
+            atomic_write_json(args.state, result)
+            atomic_write_json(args.output, {
+                'schema_version': PENDING_SCHEMA_VERSION, 'checked_utc': result.get('checked_utc'),
+                'implementation_used': result.get('implementation_used'),
+                'status': result['status'],
+                'execution_id': result.get('execution_id'), 'ready_count': result['ready_count'],
+                'candidates': [row for row in result.get('candidates', []) if row.get('status') == 'READY'],
+            })
+            refresh_commit_marker(args.commit, args.state)
             build_report(research_db, args.state.parent / 'entry_research_report.json')
-            if args.notify:
-                notify_entries(result, args.state.parent)
+            atomic_write_json(args.monitor_result or args.state.parent / 'execution_monitor_result.json', {
+                'invocation_id': args.monitor_execution_id,
+                'started_utc': iso_utc(started), 'completed_utc': iso_utc(utc_now()),
+                'checked_utc': result.get('checked_utc'), 'monitoring': result['monitoring'],
+            })
     except PipelineBusyError as exc:
         print(f"watcher skipped: {exc}")
         return 2
     print(json.dumps({"status": result.get("status"), "ready_count": result.get("ready_count", 0)}, ensure_ascii=False))
-    return 1 if result.get('position_error') else 0
-
-
-def notify_entries(payload: Mapping[str, Any], directory: Path) -> None:
-    """Notify from committed OPEN events. Retry delivery never invokes execution."""
-    from contextlib import closing
-    from telegram_delivery import read_config, TelegramClient, send_messages_idempotently, display_price
-    import html
-    database = directory/'binance_research.sqlite3'
-    if not database.exists():
-        return
-    config = None
-    with closing(sqlite3.connect(database)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute('CREATE TABLE IF NOT EXISTS position_event_notifications(event_id TEXT PRIMARY KEY, delivered_at TEXT NOT NULL)')
-        events = db.execute("SELECT e.*, p.symbol, p.entry_price, p.initial_stop FROM position_events e "
-                            "JOIN positions p USING(position_id) WHERE e.event_type='OPEN' "
-                            "AND NOT EXISTS(SELECT 1 FROM position_event_notifications n WHERE n.event_id=e.event_id) "
-                            "ORDER BY e.rowid").fetchall()
-        for event in events:
-            details = json.loads(event['details_json'])
-            if details.get('execution_model_version') != MODEL_VERSION:
-                continue  # Do not resend legacy history when enabling the new event outbox.
-            # An event ID is stable even when the process dies after sending.
-            # The delivery journal handles deduplication; no simulated fill is rerun.
-            if config is None:
-                config = read_config()
-            message = (f"<b>模擬開倉｜{html.escape(event['symbol'])}</b>\n"
-                       f"成交：{display_price(event['entry_price'])}｜停損：{display_price(event['initial_stop'])}\n"
-                       f"名目：{display_price(event['size_after_notional'])} USDT\n"
-                       f"時間：{html.escape(event['event_time_utc'])}\n"
-                       "已記錄模擬成交，沒有向交易所送出訂單。")
-            send_messages_idempotently(TelegramClient(config['bot_token']), config['chat_id'], [message],
-                                      run_id='position-event:'+event['event_id'],
-                                      state_path=directory/'telegram_entry_delivery_state.json')
-            with db:
-                db.execute('INSERT OR IGNORE INTO position_event_notifications VALUES(?,?)',
-                           (event['event_id'], utc_now().isoformat()))
-
-
+    from entry_timing import notify_changes
+    notify_changes(args.state.parent, result)
+    return 3 if result['monitoring']['failed_count'] else 0
 if __name__ == "__main__":
     raise SystemExit(main())

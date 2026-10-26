@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pipeline_utils import parse_utc
 from pipeline_utils import STRATEGY_VERSION
+from research_experiment import capture_experiment, same_experiment
 
 
 def apply_promoted_policy(row: dict[str, Any], path: Path) -> None:
@@ -18,6 +19,13 @@ def apply_promoted_policy(row: dict[str, Any], path: Path) -> None:
     row['calibrated_win_rate']=None
     row['calibrated_expected_net_r']=None
     row['calibration_sample_count']=0
+    row['calibrated_win_rate_wilson_95']=None
+    row['calibrated_net_r_cluster_lower_95']=None
+    row['calibration_independent_signal_bars']=0
+    captured = capture_experiment(row)
+    if 'experiment_quarantine' not in captured:
+        row.pop('experiment_quarantine',None)
+    row.update(captured)
     signal_version=(row.get('lifecycle') or {}).get('strategy_version')
     if signal_version is not None and signal_version != STRATEGY_VERSION:
         return  # Never transfer another version's calibration or promoted gate.
@@ -27,7 +35,7 @@ def apply_promoted_policy(row: dict[str, Any], path: Path) -> None:
             calibration=json.loads(calibration_path.read_text())
             if not isinstance(calibration, dict):
                 raise ValueError('calibration must be an object')
-            if calibration.get('strategy_version')==STRATEGY_VERSION:
+            if calibration.get('strategy_version')==STRATEGY_VERSION and same_experiment(row, calibration):
                 score=float(row.get('entry_quality_score') or 0)
                 for bucket in calibration.get('bins',[]):
                     if not isinstance(bucket, dict):
@@ -36,6 +44,9 @@ def apply_promoted_policy(row: dict[str, Any], path: Path) -> None:
                         row['calibrated_win_rate']=bucket['win_rate']
                         row['calibrated_expected_net_r']=bucket['expected_net_r']
                         row['calibration_sample_count']=bucket['n']
+                        row['calibrated_win_rate_wilson_95']=bucket.get('win_rate_wilson_95')
+                        row['calibrated_net_r_cluster_lower_95']=bucket.get('cluster_mean_net_r_lower_95')
+                        row['calibration_independent_signal_bars']=bucket.get('independent_signal_bars',0)
         except (OSError,ValueError,TypeError,KeyError):
             pass  # Calibration is optional; it does not grant execution readiness.
     if not path.exists():
@@ -44,7 +55,8 @@ def apply_promoted_policy(row: dict[str, Any], path: Path) -> None:
         policy=json.loads(path.read_text())
         if not isinstance(policy, dict):
             raise ValueError('policy must be an object')
-        if policy.get('strategy_version') != STRATEGY_VERSION or policy.get('status') != 'active':
+        if (policy.get('strategy_version') != STRATEGY_VERSION or policy.get('status') != 'active'
+                or not same_experiment(row, policy)):
             return
         if policy.get('scope') != 'simulation_entry_quality_only' or policy.get('minimum_score') not in (70,80):
             raise ValueError('invalid promotion')

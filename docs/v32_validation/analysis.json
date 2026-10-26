@@ -1,0 +1,5224 @@
+{
+  "bnb_a_legacy10": {
+    "file": "bnb_a_legacy10.csv",
+    "sha256": "23f966c73b481f25b776a73810bde4f3e23c64732102911fb6c25e8307d8fb0d",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:BNBUSDT.P",
+      "mode": "A: RSI + BB",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 36,
+      "net": -10.89274465,
+      "sum_net": -10.89274465,
+      "gross_profit": 9.90680705,
+      "gross_loss": 20.7995517,
+      "sum_net_r": -13.0626837745,
+      "win_r": 13.0569730611,
+      "loss_r": 26.1196568356,
+      "candidates": 61,
+      "submitted": 36,
+      "filled": 36,
+      "cost_rejects_independent": 11,
+      "first_reject_total": 25,
+      "bb_without_rsi": 137,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.4762990660995833,
+    "equal_r_pf": 0.4998906816897343,
+    "net_r": {
+      "n": 36,
+      "min": -1.393,
+      "q25": -1.214106241875,
+      "median": -1.0869025257,
+      "q75": 0.002109883075,
+      "max": 1.9089152299,
+      "mean": -0.3628523270722222
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 9,
+        "net": -3.6350184,
+        "net_r_mean": -0.11008525344444443
+      },
+      "2026-03": {
+        "n": 4,
+        "net": 1.5142540000000002,
+        "net_r_mean": 0.334975997775
+      },
+      "2026-04": {
+        "n": 1,
+        "net": -0.58683225,
+        "net_r_mean": -1.2263996865
+      },
+      "2026-05": {
+        "n": 5,
+        "net": -2.00784675,
+        "net_r_mean": -0.7581092898
+      },
+      "2026-06": {
+        "n": 8,
+        "net": -4.649437,
+        "net_r_mean": -0.711990572475
+      },
+      "2026-07": {
+        "n": 7,
+        "net": -2.22166795,
+        "net_r_mean": -0.6372984815
+      },
+      "2026-08": {
+        "n": 1,
+        "net": 0.6926704,
+        "net_r_mean": 1.7598333333
+      },
+      "2026-09": {
+        "n": 1,
+        "net": 0.0011333,
+        "net_r_mean": 0.0023062678
+      }
+    },
+    "first_reject_counts": {
+      "-1": 36,
+      "2": 3,
+      "1": 13,
+      "3": 9
+    },
+    "same_bar_closes": 0,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 2.0084944,
+      "net": -12.90123905,
+      "pf": 0.37973475409087787
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": -0.023498313505271033,
+      "lower": -0.023498313505271033,
+      "upper": -0.020353907995271033,
+      "net_after": -10.91624296350527,
+      "pf_after": 0.47539185567829584,
+      "ledger": [
+        {
+          "signal_time": 1770258600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.7998176
+        },
+        {
+          "signal_time": 1770269400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.8523652
+        },
+        {
+          "signal_time": 1770308100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.6822796
+        },
+        {
+          "signal_time": 1770647400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.9929075
+        },
+        {
+          "signal_time": 1770739200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2538275
+        },
+        {
+          "signal_time": 1771462800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.390408
+        },
+        {
+          "signal_time": 1771518600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.0084944
+        },
+        {
+          "signal_time": 1771795800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.541124
+        },
+        {
+          "signal_time": 1772222400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8974144
+        },
+        {
+          "signal_time": 1774153800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8148285
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.006881232015538439,
+          "lower": 0.006881232015538439,
+          "upper": 0.006881232015538439,
+          "net_after": -0.5464042679844615
+        },
+        {
+          "signal_time": 1774829700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.623024
+        },
+        {
+          "signal_time": 1774954800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.259344
+        },
+        {
+          "signal_time": 1777310100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.58683225
+        },
+        {
+          "signal_time": 1778941800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0007755
+        },
+        {
+          "signal_time": 1779103800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6932325
+        },
+        {
+          "signal_time": 1779121800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.00148425
+        },
+        {
+          "signal_time": 1779928200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6461445
+        },
+        {
+          "signal_time": 1779972300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6707295
+        },
+        {
+          "signal_time": 1780433100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.36617375
+        },
+        {
+          "signal_time": 1780444800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4686125
+        },
+        {
+          "signal_time": 1780689600000,
+          "estimated": -0.0066798045600000005,
+          "lower": -0.0066798045600000005,
+          "upper": -0.0066798045600000005,
+          "net_after": 0.19000254544
+        },
+        {
+          "signal_time": 1781775000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.683152
+        },
+        {
+          "signal_time": 1782229500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0008415
+        },
+        {
+          "signal_time": 1782630000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5397789
+        },
+        {
+          "signal_time": 1782676800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7907584
+        },
+        {
+          "signal_time": 1782688500000,
+          "estimated": -0.0006139205920000001,
+          "lower": -0.0006139205920000001,
+          "upper": -0.0006139205920000001,
+          "net_after": 0.0009007794079999998
+        },
+        {
+          "signal_time": 1783923300000,
+          "estimated": -0.0038062959200000006,
+          "lower": -0.0038062959200000006,
+          "upper": -0.0038062959200000006,
+          "net_after": -0.77517874592
+        },
+        {
+          "signal_time": 1784235600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5160146
+        },
+        {
+          "signal_time": 1784258100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.55799695
+        },
+        {
+          "signal_time": 1784532600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.00049385
+        },
+        {
+          "signal_time": 1784821500000,
+          "estimated": -0.004974232689883033,
+          "lower": -0.004974232689883033,
+          "upper": -0.001829827179883032,
+          "net_after": -0.6061817826898831
+        },
+        {
+          "signal_time": 1784917800000,
+          "estimated": -0.006248048578926438,
+          "lower": -0.006248048578926438,
+          "upper": -0.006248048578926438,
+          "net_after": 0.7307852514210735
+        },
+        {
+          "signal_time": 1785215700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.51260355
+        },
+        {
+          "signal_time": 1786090500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.6926704
+        },
+        {
+          "signal_time": 1788302700000,
+          "estimated": -0.008057243180000001,
+          "lower": -0.008057243180000001,
+          "upper": -0.008057243180000001,
+          "net_after": -0.006923943180000001
+        }
+      ]
+    },
+    "baseline_regression": {
+      "matched_trades": 36,
+      "fields": [
+        "signal_time",
+        "entry_time",
+        "exit_time",
+        "entry",
+        "exit",
+        "qty",
+        "net",
+        "distance",
+        "reason"
+      ],
+      "source": "bnb_trial3_window2_slip10_limit0.csv"
+    }
+  },
+  "bnb_b_legacy10": {
+    "file": "bnb_b_legacy10.csv",
+    "sha256": "b371460396435e7bde0de025f19481dd8404c7d2a11fc12b9ba2a07eddc921a6",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:BNBUSDT.P",
+      "mode": "B: BB only",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 96,
+      "net": -9.33446535,
+      "sum_net": -9.33446535,
+      "gross_profit": 43.21258705,
+      "gross_loss": 52.5470524,
+      "sum_net_r": -13.8230949789,
+      "win_r": 50.5869320674,
+      "loss_r": 64.4100270464,
+      "candidates": 198,
+      "submitted": 96,
+      "filled": 96,
+      "cost_rejects_independent": 20,
+      "first_reject_total": 102,
+      "bb_without_rsi": 137,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.8223598675156136,
+    "equal_r_pf": 0.7853890828340097,
+    "net_r": {
+      "n": 96,
+      "min": -1.393,
+      "q25": -1.172679616975,
+      "median": -1.0799220929,
+      "q75": 1.7566455673499999,
+      "max": 1.9388443018,
+      "mean": -0.1439905727
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 20,
+        "net": 12.1635457,
+        "net_r_mean": 0.5104487598649999
+      },
+      "2026-03": {
+        "n": 13,
+        "net": -2.48025325,
+        "net_r_mean": -0.29101289565384614
+      },
+      "2026-04": {
+        "n": 8,
+        "net": -0.7653773499999997,
+        "net_r_mean": -0.46398656148749995
+      },
+      "2026-05": {
+        "n": 9,
+        "net": -2.166567,
+        "net_r_mean": -0.4245422603777778
+      },
+      "2026-06": {
+        "n": 25,
+        "net": -19.92240005,
+        "net_r_mean": -0.732045418112
+      },
+      "2026-07": {
+        "n": 15,
+        "net": 2.0637483,
+        "net_r_mean": 0.15345101925333332
+      },
+      "2026-08": {
+        "n": 5,
+        "net": 1.771733,
+        "net_r_mean": 0.6562748072
+      },
+      "2026-09": {
+        "n": 1,
+        "net": 0.0011053,
+        "net_r_mean": 0.0018664303
+      }
+    },
+    "first_reject_counts": {
+      "-1": 96,
+      "1": 59,
+      "2": 25,
+      "3": 18
+    },
+    "same_bar_closes": 3,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 5.9897528,
+      "net": -15.32421815,
+      "pf": 0.708371498493415
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": -0.044544919581995406,
+      "lower": -0.048579834969995406,
+      "upper": -0.044544919581995406,
+      "net_after": -9.379010269581995,
+      "pf_after": 0.8215983858340636,
+      "ledger": [
+        {
+          "signal_time": 1770145200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 3.14054
+        },
+        {
+          "signal_time": 1770204600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9447256
+        },
+        {
+          "signal_time": 1770258600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.7998176
+        },
+        {
+          "signal_time": 1770269400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.8523652
+        },
+        {
+          "signal_time": 1770308100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.6822796
+        },
+        {
+          "signal_time": 1770338700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 5.9897528
+        },
+        {
+          "signal_time": 1770640200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.657056
+        },
+        {
+          "signal_time": 1770736500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2939304
+        },
+        {
+          "signal_time": 1770816600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.9004736
+        },
+        {
+          "signal_time": 1771182900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.737704
+        },
+        {
+          "signal_time": 1771425000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.3862944
+        },
+        {
+          "signal_time": 1771440300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.1211712
+        },
+        {
+          "signal_time": 1771462800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.390408
+        },
+        {
+          "signal_time": 1771509600000,
+          "estimated": 0.006853440000000001,
+          "lower": 0.006853440000000001,
+          "upper": 0.006853440000000001,
+          "net_after": 1.46838464
+        },
+        {
+          "signal_time": 1771795800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.541124
+        },
+        {
+          "signal_time": 1771826400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.8330528
+        },
+        {
+          "signal_time": 1771943400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.8278145
+        },
+        {
+          "signal_time": 1772199900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9266624
+        },
+        {
+          "signal_time": 1772217000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9407528
+        },
+        {
+          "signal_time": 1772277300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.9417472
+        },
+        {
+          "signal_time": 1772803800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7375695
+        },
+        {
+          "signal_time": 1772821800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.953396
+        },
+        {
+          "signal_time": 1772977500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8326328
+        },
+        {
+          "signal_time": 1772993700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0010128
+        },
+        {
+          "signal_time": 1773866700000,
+          "estimated": 0.005033063640714555,
+          "lower": 0.005033063640714555,
+          "upper": 0.005033063640714555,
+          "net_after": -0.8735596863592855
+        },
+        {
+          "signal_time": 1773926100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.74797125
+        },
+        {
+          "signal_time": 1774149300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.76850625
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.006881232015538439,
+          "lower": 0.006881232015538439,
+          "upper": 0.006881232015538439,
+          "net_after": -0.5464042679844615
+        },
+        {
+          "signal_time": 1774214100000,
+          "estimated": 0.004461696512,
+          "lower": 0.004461696512,
+          "upper": 0.004461696512,
+          "net_after": 0.005156896512
+        },
+        {
+          "signal_time": 1774549800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.0227072
+        },
+        {
+          "signal_time": 1774624500000,
+          "estimated": 0.002655285931065728,
+          "lower": 0.002655285931065728,
+          "upper": 0.002655285931065728,
+          "net_after": -0.9124271140689343
+        },
+        {
+          "signal_time": 1774829700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.623024
+        },
+        {
+          "signal_time": 1774954800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.259344
+        },
+        {
+          "signal_time": 1775146500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.8761829
+        },
+        {
+          "signal_time": 1776003300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.53064905
+        },
+        {
+          "signal_time": 1776574800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6498048
+        },
+        {
+          "signal_time": 1776587400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.988056
+        },
+        {
+          "signal_time": 1777310100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6259544
+        },
+        {
+          "signal_time": 1777470300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.584148
+        },
+        {
+          "signal_time": 1777483800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.609316
+        },
+        {
+          "signal_time": 1777498200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.629744
+        },
+        {
+          "signal_time": 1778909400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.624477
+        },
+        {
+          "signal_time": 1778941800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0007755
+        },
+        {
+          "signal_time": 1779068700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.891651
+        },
+        {
+          "signal_time": 1779103800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6932325
+        },
+        {
+          "signal_time": 1779120000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.229631
+        },
+        {
+          "signal_time": 1779541200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.6712545
+        },
+        {
+          "signal_time": 1779857100000,
+          "estimated": -0.0072961848,
+          "lower": -0.0072961848,
+          "upper": -0.0072961848,
+          "net_after": -0.5492896848000001
+        },
+        {
+          "signal_time": 1779928200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6461445
+        },
+        {
+          "signal_time": 1779972300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6707295
+        },
+        {
+          "signal_time": 1780326000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0011809
+        },
+        {
+          "signal_time": 1780416000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.61928975
+        },
+        {
+          "signal_time": 1780433100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.36617375
+        },
+        {
+          "signal_time": 1780444800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4686125
+        },
+        {
+          "signal_time": 1780463700000,
+          "estimated": -0.00588402156,
+          "lower": -0.00588402156,
+          "upper": -0.00588402156,
+          "net_after": -1.42641777156
+        },
+        {
+          "signal_time": 1780504200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.3953195
+        },
+        {
+          "signal_time": 1780536600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.579876
+        },
+        {
+          "signal_time": 1780565400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.000776
+        },
+        {
+          "signal_time": 1780641000000,
+          "estimated": 0.0,
+          "lower": -0.004034915387999999,
+          "upper": 0.0,
+          "net_after": -1.99361975
+        },
+        {
+          "signal_time": 1780681500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.1403765
+        },
+        {
+          "signal_time": 1780689600000,
+          "estimated": -0.0066798045600000005,
+          "lower": -0.0066798045600000005,
+          "upper": -0.0066798045600000005,
+          "net_after": 0.19000254544
+        },
+        {
+          "signal_time": 1781016300000,
+          "estimated": -0.0008170756512416,
+          "lower": -0.0008170756512416,
+          "upper": -0.0008170756512416,
+          "net_after": -0.0007394756512416
+        },
+        {
+          "signal_time": 1781068500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.779988
+        },
+        {
+          "signal_time": 1781091000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.402908
+        },
+        {
+          "signal_time": 1781727300000,
+          "estimated": -0.005607098336,
+          "lower": -0.005607098336,
+          "upper": -0.005607098336,
+          "net_after": -1.142499098336
+        },
+        {
+          "signal_time": 1781770500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7584248
+        },
+        {
+          "signal_time": 1781812800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.89892685
+        },
+        {
+          "signal_time": 1782223200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.80318285
+        },
+        {
+          "signal_time": 1782331200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.32064415
+        },
+        {
+          "signal_time": 1782402300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0009367
+        },
+        {
+          "signal_time": 1782625500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4989772
+        },
+        {
+          "signal_time": 1782668700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.65971305
+        },
+        {
+          "signal_time": 1782679500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8004348
+        },
+        {
+          "signal_time": 1782826200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0005085
+        },
+        {
+          "signal_time": 1782835200000,
+          "estimated": -0.008242628687999999,
+          "lower": -0.008242628687999999,
+          "upper": -0.008242628687999999,
+          "net_after": -0.892727528688
+        },
+        {
+          "signal_time": 1782904500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.388187
+        },
+        {
+          "signal_time": 1783510200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6874171
+        },
+        {
+          "signal_time": 1783837800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.7013554
+        },
+        {
+          "signal_time": 1783923300000,
+          "estimated": -0.0038062959200000006,
+          "lower": -0.0038062959200000006,
+          "upper": -0.0038062959200000006,
+          "net_after": -0.77517874592
+        },
+        {
+          "signal_time": 1783966500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.0050315
+        },
+        {
+          "signal_time": 1784227500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6009432
+        },
+        {
+          "signal_time": 1784250000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.53102815
+        },
+        {
+          "signal_time": 1784258100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.55799695
+        },
+        {
+          "signal_time": 1784303100000,
+          "estimated": -0.00243223692,
+          "lower": -0.00243223692,
+          "upper": -0.00243223692,
+          "net_after": 1.19315226308
+        },
+        {
+          "signal_time": 1784532600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.00049385
+        },
+        {
+          "signal_time": 1784817000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.52641095
+        },
+        {
+          "signal_time": 1784826000000,
+          "estimated": -0.001829827179883032,
+          "lower": -0.001829827179883032,
+          "upper": -0.001829827179883032,
+          "net_after": -0.001441377179883032
+        },
+        {
+          "signal_time": 1784914200000,
+          "estimated": -0.006248048578926438,
+          "lower": -0.006248048578926438,
+          "upper": -0.006248048578926438,
+          "net_after": 0.8598271514210736
+        },
+        {
+          "signal_time": 1785163500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.1777787
+        },
+        {
+          "signal_time": 1785209400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5959775
+        },
+        {
+          "signal_time": 1786090500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.6926704
+        },
+        {
+          "signal_time": 1786381200000,
+          "estimated": -0.013529172307263056,
+          "lower": -0.013529172307263056,
+          "upper": -0.013529172307263056,
+          "net_after": 0.891552427692737
+        },
+        {
+          "signal_time": 1786639500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0003208
+        },
+        {
+          "signal_time": 1787959800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5627265
+        },
+        {
+          "signal_time": 1788135300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.7363867
+        },
+        {
+          "signal_time": 1788290100000,
+          "estimated": -0.008057243180000001,
+          "lower": -0.008057243180000001,
+          "upper": -0.008057243180000001,
+          "net_after": -0.006951943180000001
+        }
+      ]
+    }
+  },
+  "btc_a_legacy10": {
+    "file": "btc_a_legacy10.csv",
+    "sha256": "4b94e5c2564d3facb94ad2151a0ff291b393b7ac636e5518f8475f2b4f4059a1",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "mode": "A: RSI + BB",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 54,
+      "net": -18.7684257901,
+      "sum_net": -18.7684257901,
+      "gross_profit": 13.1444590978,
+      "gross_loss": 31.9128848879,
+      "sum_net_r": -20.5310942354,
+      "win_r": 18.0768282762,
+      "loss_r": 38.6079225117,
+      "candidates": 74,
+      "submitted": 54,
+      "filled": 54,
+      "cost_rejects_independent": 1,
+      "first_reject_total": 20,
+      "bb_without_rsi": 162,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.4118856425468526,
+    "equal_r_pf": 0.46821551382159654,
+    "net_r": {
+      "n": 54,
+      "min": -1.3105774476,
+      "q25": -1.146010021,
+      "median": -1.0915323256,
+      "q75": 0.00015057262500000002,
+      "max": 1.9141140082,
+      "mean": -0.38020544880185186
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 11,
+        "net": -9.2858350024,
+        "net_r_mean": -0.6255769407181818
+      },
+      "2026-03": {
+        "n": 9,
+        "net": -0.8763660066000001,
+        "net_r_mean": -0.33325909309999996
+      },
+      "2026-04": {
+        "n": 4,
+        "net": 3.6865188972,
+        "net_r_mean": 1.24628316295
+      },
+      "2026-05": {
+        "n": 8,
+        "net": -1.3650999036,
+        "net_r_mean": -0.31820089487500003
+      },
+      "2026-06": {
+        "n": 10,
+        "net": -9.7780475194,
+        "net_r_mean": -1.00215563743
+      },
+      "2026-07": {
+        "n": 4,
+        "net": 0.03775206239999982,
+        "net_r_mean": -0.151898739075
+      },
+      "2026-08": {
+        "n": 4,
+        "net": 0.9991207964,
+        "net_r_mean": 0.49212072295
+      },
+      "2026-09": {
+        "n": 4,
+        "net": -2.1864691145,
+        "net_r_mean": -1.107318275875
+      }
+    },
+    "first_reject_counts": {
+      "-1": 54,
+      "2": 6,
+      "1": 13,
+      "3": 1
+    },
+    "same_bar_closes": 0,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 2.2299305692,
+      "net": -20.9983563597,
+      "pf": 0.3420100867325761
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": -0.08701835631458442,
+      "lower": -0.08887892992665342,
+      "upper": -0.08266257182828442,
+      "net_after": -18.855444146814584,
+      "pf_after": 0.4101840012840797,
+      "ledger": [
+        {
+          "signal_time": 1770149700000,
+          "estimated": -0.0037065771166949995,
+          "lower": -0.0037065771166949995,
+          "upper": -0.0037065771166949995,
+          "net_after": -2.025349719616695
+        },
+        {
+          "signal_time": 1770233400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.1078885415
+        },
+        {
+          "signal_time": 1770273900000,
+          "estimated": -0.00029563737637081533,
+          "lower": -0.00029563737637081533,
+          "upper": -0.00029563737637081533,
+          "net_after": -1.7408958094763707
+        },
+        {
+          "signal_time": 1770808500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.6527240112
+        },
+        {
+          "signal_time": 1770830100000,
+          "estimated": -0.0003964152101642556,
+          "lower": -0.0003964152101642556,
+          "upper": -0.0003964152101642556,
+          "net_after": -0.8876309996101642
+        },
+        {
+          "signal_time": 1771348500000,
+          "estimated": -0.006651102905053986,
+          "lower": -0.006651102905053986,
+          "upper": -0.006651102905053986,
+          "net_after": -0.598269819605054
+        },
+        {
+          "signal_time": 1771453800000,
+          "estimated": 0.0012903908344853538,
+          "lower": 0.0012903908344853538,
+          "upper": 0.0012903908344853538,
+          "net_after": 0.0013007201344853538
+        },
+        {
+          "signal_time": 1771791300000,
+          "estimated": -0.0069178570862880005,
+          "lower": -0.0069178570862880005,
+          "upper": -0.0069178570862880005,
+          "net_after": -0.472095455186288
+        },
+        {
+          "signal_time": 1771879500000,
+          "estimated": -0.005682894252936204,
+          "lower": -0.005682894252936204,
+          "upper": -0.005682894252936204,
+          "net_after": -1.2051814989529361
+        },
+        {
+          "signal_time": 1772199900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9684848985
+        },
+        {
+          "signal_time": 1772222400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9564230844
+        },
+        {
+          "signal_time": 1772832600000,
+          "estimated": -0.0006116033449512721,
+          "lower": -0.0006116033449512721,
+          "upper": -0.0006116033449512721,
+          "net_after": -0.9745279543449512
+        },
+        {
+          "signal_time": 1773016200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.2299305692
+        },
+        {
+          "signal_time": 1773875700000,
+          "estimated": 0.0009661471418946457,
+          "lower": 0.0009661471418946457,
+          "upper": 0.0009661471418946457,
+          "net_after": -0.8356801700581054
+        },
+        {
+          "signal_time": 1774153800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.004355784486299999,
+          "net_after": -0.7903431747
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.006784913330773114,
+          "lower": 0.006784913330773114,
+          "upper": 0.006784913330773114,
+          "net_after": -0.7183946515692269
+        },
+        {
+          "signal_time": 1774545300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7833379384
+        },
+        {
+          "signal_time": 1774555200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9901150098
+        },
+        {
+          "signal_time": 1774630800000,
+          "estimated": 0.01571797359655168,
+          "lower": 0.01571797359655168,
+          "upper": 0.01571797359655168,
+          "net_after": 0.9769134885965517
+        },
+        {
+          "signal_time": 1774829700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.0320462652
+        },
+        {
+          "signal_time": 1775137500000,
+          "estimated": 0.007380361210826791,
+          "lower": 0.007380361210826791,
+          "upper": 0.007380361210826791,
+          "net_after": 1.3852355729108268
+        },
+        {
+          "signal_time": 1776014100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.1866e-05
+        },
+        {
+          "signal_time": 1776644100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.3676579715
+        },
+        {
+          "signal_time": 1777493700000,
+          "estimated": 0.008934010906308,
+          "lower": 0.008934010906308,
+          "upper": 0.008934010906308,
+          "net_after": 0.9499278589063079
+        },
+        {
+          "signal_time": 1778182200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6974885452
+        },
+        {
+          "signal_time": 1778193900000,
+          "estimated": 0.007355786934888001,
+          "lower": 0.007355786934888001,
+          "upper": 0.007355786934888001,
+          "net_after": -0.622784401565112
+        },
+        {
+          "signal_time": 1778606100000,
+          "estimated": -0.01075358961263246,
+          "lower": -0.01075358961263246,
+          "upper": -0.01075358961263246,
+          "net_after": -0.01067227331263246
+        },
+        {
+          "signal_time": 1779093900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 7.65122e-05
+        },
+        {
+          "signal_time": 1779123600000,
+          "estimated": -0.01546484331784,
+          "lower": -0.01546484331784,
+          "upper": -0.01546484331784,
+          "net_after": 0.39385124568216
+        },
+        {
+          "signal_time": 1779466500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.567755832
+        },
+        {
+          "signal_time": 1779534000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.6263481666
+        },
+        {
+          "signal_time": 1779849900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.505537422
+        },
+        {
+          "signal_time": 1780353900000,
+          "estimated": -0.009916279350000001,
+          "lower": -0.009916279350000001,
+          "upper": -0.009916279350000001,
+          "net_after": -0.76253530345
+        },
+        {
+          "signal_time": 1780430400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.1891246264
+        },
+        {
+          "signal_time": 1780677900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.1027675295
+        },
+        {
+          "signal_time": 1781024400000,
+          "estimated": 0.00298455022457769,
+          "lower": 0.00298455022457769,
+          "upper": 0.00298455022457769,
+          "net_after": -1.1078348983754223
+        },
+        {
+          "signal_time": 1781738100000,
+          "estimated": -0.0026004066041920787,
+          "lower": -0.0026004066041920787,
+          "upper": -0.0026004066041920787,
+          "net_after": -1.030398408604192
+        },
+        {
+          "signal_time": 1782229500000,
+          "estimated": -0.0023768496831930003,
+          "lower": -0.004237423295262,
+          "upper": -0.0023768496831930003,
+          "net_after": -0.0023581622831930003
+        },
+        {
+          "signal_time": 1782676800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6610776186
+        },
+        {
+          "signal_time": 1782693900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.0785014689
+        },
+        {
+          "signal_time": 1782828000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9421191762
+        },
+        {
+          "signal_time": 1782845100000,
+          "estimated": -0.0054304442355,
+          "lower": -0.0054304442355,
+          "upper": -0.0054304442355,
+          "net_after": -0.9186697567355
+        },
+        {
+          "signal_time": 1783526400000,
+          "estimated": -0.006090078456,
+          "lower": -0.006090078456,
+          "upper": -0.006090078456,
+          "net_after": -0.005997577456
+        },
+        {
+          "signal_time": 1783900800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5459396061
+        },
+        {
+          "signal_time": 1783940400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5433751946
+        },
+        {
+          "signal_time": 1784295900000,
+          "estimated": -0.005954970152625,
+          "lower": -0.005954970152625,
+          "upper": -0.005954970152625,
+          "net_after": 1.121019391947375
+        },
+        {
+          "signal_time": 1786709700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4200050796
+        },
+        {
+          "signal_time": 1786720500000,
+          "estimated": -0.013736913651679838,
+          "lower": -0.013736913651679838,
+          "upper": -0.013736913651679838,
+          "net_after": 0.23066672714832015
+        },
+        {
+          "signal_time": 1786926600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.544543896
+        },
+        {
+          "signal_time": 1787955300000,
+          "estimated": -0.029526979372560574,
+          "lower": -0.029526979372560574,
+          "upper": -0.029526979372560574,
+          "net_after": 0.6006513598274394
+        },
+        {
+          "signal_time": 1788290100000,
+          "estimated": -0.007865430817487204,
+          "lower": -0.007865430817487204,
+          "upper": -0.007865430817487204,
+          "net_after": -0.9181613503174872
+        },
+        {
+          "signal_time": 1788771600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4762612628
+        },
+        {
+          "signal_time": 1788822000000,
+          "estimated": -0.00445361794872,
+          "lower": -0.00445361794872,
+          "upper": -0.00445361794872,
+          "net_after": -0.44398035994872004
+        },
+        {
+          "signal_time": 1788859800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.3603851902
+        }
+      ]
+    },
+    "baseline_regression": {
+      "matched_trades": 54,
+      "fields": [
+        "signal_time",
+        "entry_time",
+        "exit_time",
+        "entry",
+        "exit",
+        "qty",
+        "net",
+        "distance",
+        "reason"
+      ],
+      "source": "btc_trial3_window2_slip10_limit0.csv"
+    }
+  },
+  "btc_b_legacy10": {
+    "file": "btc_b_legacy10.csv",
+    "sha256": "8ea4633edaec32352b364ce9306a3a237814189a29780104f17103f733d93073",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "mode": "B: BB only",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 124,
+      "net": -28.9769970807,
+      "sum_net": -28.9769970807,
+      "gross_profit": 41.7866766302,
+      "gross_loss": 70.7636737109,
+      "sum_net_r": -44.072078871,
+      "win_r": 46.2388794696,
+      "loss_r": 90.3109583406,
+      "candidates": 236,
+      "submitted": 124,
+      "filled": 124,
+      "cost_rejects_independent": 5,
+      "first_reject_total": 112,
+      "bb_without_rsi": 162,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.5905102779289911,
+    "equal_r_pf": 0.5119963326650265,
+    "net_r": {
+      "n": 124,
+      "min": -1.3119486301,
+      "q25": -1.16014803705,
+      "median": -1.10459861795,
+      "q75": 0.000183547325,
+      "max": 1.9742031015,
+      "mean": -0.35541999089274195
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 23,
+        "net": 2.624520354300001,
+        "net_r_mean": -0.0028680773956521895
+      },
+      "2026-03": {
+        "n": 14,
+        "net": -5.3539488644999995,
+        "net_r_mean": -0.6065861362857143
+      },
+      "2026-04": {
+        "n": 8,
+        "net": -0.02559731839999993,
+        "net_r_mean": 0.05192816666249999
+      },
+      "2026-05": {
+        "n": 19,
+        "net": -7.9074143282,
+        "net_r_mean": -0.759981837031579
+      },
+      "2026-06": {
+        "n": 26,
+        "net": -16.5027937309,
+        "net_r_mean": -0.6385800333115385
+      },
+      "2026-07": {
+        "n": 17,
+        "net": -0.23352713750000004,
+        "net_r_mean": -0.054902944058823504
+      },
+      "2026-08": {
+        "n": 10,
+        "net": 1.7602982614,
+        "net_r_mean": 0.28611540141999997
+      },
+      "2026-09": {
+        "n": 7,
+        "net": -3.3385343168,
+        "net_r_mean": -0.9734858159142857
+      }
+    },
+    "first_reject_counts": {
+      "-1": 124,
+      "2": 34,
+      "1": 75,
+      "3": 3
+    },
+    "same_bar_closes": 0,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 7.881299118,
+      "net": -36.8582961986,
+      "pf": 0.47913534917390005
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": -0.24940264965525497,
+      "lower": -0.260766510840255,
+      "upper": -0.24212037426758498,
+      "net_after": -29.226399730255253,
+      "pf_after": 0.5881293775558396,
+      "ledger": [
+        {
+          "signal_time": 1770149700000,
+          "estimated": -0.0037065771166949995,
+          "lower": -0.0037065771166949995,
+          "upper": -0.0037065771166949995,
+          "net_after": -2.025349719616695
+        },
+        {
+          "signal_time": 1770229800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2102880334
+        },
+        {
+          "signal_time": 1770246000000,
+          "estimated": -0.009166416299402,
+          "lower": -0.009166416299402,
+          "upper": -0.009166416299402,
+          "net_after": -1.994968972699402
+        },
+        {
+          "signal_time": 1770273900000,
+          "estimated": -0.0002950052223229804,
+          "lower": -0.0002950052223229804,
+          "upper": -0.0002950052223229804,
+          "net_after": -1.7371732952223229
+        },
+        {
+          "signal_time": 1770299100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.5882583974
+        },
+        {
+          "signal_time": 1770339600000,
+          "estimated": 0.027891017850080004,
+          "lower": 0.027891017850080004,
+          "upper": 0.027891017850080004,
+          "net_after": 7.90919013585008
+        },
+        {
+          "signal_time": 1770724800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0001083957
+        },
+        {
+          "signal_time": 1770808500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.660525136
+        },
+        {
+          "signal_time": 1770823800000,
+          "estimated": -0.0009697666761378032,
+          "lower": -0.0009697666761378032,
+          "upper": -0.0009697666761378032,
+          "net_after": 0.8604755151238622
+        },
+        {
+          "signal_time": 1770916500000,
+          "estimated": -0.0065641656391507595,
+          "lower": -0.0065641656391507595,
+          "upper": -0.0065641656391507595,
+          "net_after": 3.0186274384608494
+        },
+        {
+          "signal_time": 1771182900000,
+          "estimated": 0.0006107517415039109,
+          "lower": 0.0006107517415039109,
+          "upper": 0.0006107517415039109,
+          "net_after": 1.655040405341504
+        },
+        {
+          "signal_time": 1771258500000,
+          "estimated": -0.008716461137251372,
+          "lower": -0.008716461137251372,
+          "upper": -0.008716461137251372,
+          "net_after": -0.008683241937251372
+        },
+        {
+          "signal_time": 1771344000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.199577302
+        },
+        {
+          "signal_time": 1771378200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.312892854
+        },
+        {
+          "signal_time": 1771453800000,
+          "estimated": 0.0013050445714167173,
+          "lower": 0.0013050445714167173,
+          "upper": 0.0013050445714167173,
+          "net_after": 0.0013154911714167174
+        },
+        {
+          "signal_time": 1771511400000,
+          "estimated": 0.0030727486222265152,
+          "lower": 0.0030727486222265152,
+          "upper": 0.0030727486222265152,
+          "net_after": 0.0031435167222265154
+        },
+        {
+          "signal_time": 1771782300000,
+          "estimated": -0.007007089458752002,
+          "lower": -0.007007089458752002,
+          "upper": -0.007007089458752002,
+          "net_after": -0.5878499256587519
+        },
+        {
+          "signal_time": 1771829100000,
+          "estimated": 0.009384021131408,
+          "lower": 0.009384021131408,
+          "upper": 0.009384021131408,
+          "net_after": 0.009457976331408
+        },
+        {
+          "signal_time": 1771868700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.276283485
+        },
+        {
+          "signal_time": 1771908300000,
+          "estimated": 0.001193632805376,
+          "lower": 0.001193632805376,
+          "upper": 0.001193632805376,
+          "net_after": -1.252344208794624
+        },
+        {
+          "signal_time": 1772197200000,
+          "estimated": 0.0006575305268046772,
+          "lower": 0.0006575305268046772,
+          "upper": 0.0006575305268046772,
+          "net_after": -0.9546472787731952
+        },
+        {
+          "signal_time": 1772222400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9659114087
+        },
+        {
+          "signal_time": 1772275500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.0027680245
+        },
+        {
+          "signal_time": 1772801100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8715891477
+        },
+        {
+          "signal_time": 1772832600000,
+          "estimated": -0.0006183474204297148,
+          "lower": -0.0006183474204297148,
+          "upper": -0.0006183474204297148,
+          "net_after": -0.9852739552204298
+        },
+        {
+          "signal_time": 1773016200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.2553898168
+        },
+        {
+          "signal_time": 1773875700000,
+          "estimated": 0.0009765507363874092,
+          "lower": 0.0009765507363874092,
+          "upper": 0.0009765507363874092,
+          "net_after": -0.8446788796636127
+        },
+        {
+          "signal_time": 1773905400000,
+          "estimated": 0.003019253786506855,
+          "lower": 0.003019253786506855,
+          "upper": 0.003019253786506855,
+          "net_after": -0.9250695893134931
+        },
+        {
+          "signal_time": 1774149300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8367098052
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.006855491486086289,
+          "lower": 0.006855491486086289,
+          "upper": 0.006855491486086289,
+          "net_after": -0.7258675502139137
+        },
+        {
+          "signal_time": 1774216800000,
+          "estimated": 0.002075926195728031,
+          "lower": 0.002075926195728031,
+          "upper": 0.002075926195728031,
+          "net_after": 0.002215618995728031
+        },
+        {
+          "signal_time": 1774524600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.732721896
+        },
+        {
+          "signal_time": 1774545300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7904492465
+        },
+        {
+          "signal_time": 1774555200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9998220197
+        },
+        {
+          "signal_time": 1774602900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8566465082
+        },
+        {
+          "signal_time": 1774630800000,
+          "estimated": 0.0158550183026249,
+          "lower": 0.0158550183026249,
+          "upper": 0.0158550183026249,
+          "net_after": 0.9854311783026249
+        },
+        {
+          "signal_time": 1774825200000,
+          "estimated": -0.0002984636616,
+          "lower": -0.0002984636616,
+          "upper": -0.0002984636616,
+          "net_after": -0.0002914514616
+        },
+        {
+          "signal_time": 1775106900000,
+          "estimated": -0.0008478080442070396,
+          "lower": -0.0008478080442070396,
+          "upper": -0.0008478080442070396,
+          "net_after": -0.900973733044207
+        },
+        {
+          "signal_time": 1775959200000,
+          "estimated": 0.00366859072332,
+          "lower": 0.00366859072332,
+          "upper": 0.00366859072332,
+          "net_after": -0.90262760547668
+        },
+        {
+          "signal_time": 1776014100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.1917e-05
+        },
+        {
+          "signal_time": 1776644100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.3738047489
+        },
+        {
+          "signal_time": 1777303800000,
+          "estimated": 0.00563562127994495,
+          "lower": 0.00563562127994495,
+          "upper": 0.00563562127994495,
+          "net_after": -0.815732608020055
+        },
+        {
+          "signal_time": 1777387500000,
+          "estimated": -0.006530099314481934,
+          "lower": -0.006530099314481934,
+          "upper": -0.006530099314481934,
+          "net_after": 1.073771657485518
+        },
+        {
+          "signal_time": 1777482000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7965080786
+        },
+        {
+          "signal_time": 1777493700000,
+          "estimated": 0.008968084174447999,
+          "lower": 0.008968084174447999,
+          "upper": 0.008968084174447999,
+          "net_after": 0.9535507721744481
+        },
+        {
+          "signal_time": 1778149800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5969579
+        },
+        {
+          "signal_time": 1778179500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7177668282
+        },
+        {
+          "signal_time": 1778192100000,
+          "estimated": 0.007379477069943999,
+          "lower": 0.007379477069943999,
+          "upper": 0.007379477069943999,
+          "net_after": -0.640828598130056
+        },
+        {
+          "signal_time": 1778599800000,
+          "estimated": -0.005788341682922533,
+          "lower": -0.005788341682922533,
+          "upper": -0.005788341682922533,
+          "net_after": -0.7243035479829225
+        },
+        {
+          "signal_time": 1778676300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.574330056
+        },
+        {
+          "signal_time": 1778695200000,
+          "estimated": -0.003886826641152,
+          "lower": -0.003886826641152,
+          "upper": -0.003886826641152,
+          "net_after": -0.631449055441152
+        },
+        {
+          "signal_time": 1778927400000,
+          "estimated": -0.010124090388222179,
+          "lower": -0.010124090388222179,
+          "upper": -0.010124090388222179,
+          "net_after": 0.6059152335117779
+        },
+        {
+          "signal_time": 1779090300000,
+          "estimated": -0.00573778023759,
+          "lower": -0.00573778023759,
+          "upper": 0.0,
+          "net_after": -0.6357166151375899
+        },
+        {
+          "signal_time": 1779123600000,
+          "estimated": -0.015488727245743999,
+          "lower": -0.015488727245743999,
+          "upper": -0.015488727245743999,
+          "net_after": 0.394459510154256
+        },
+        {
+          "signal_time": 1779466500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5681959528
+        },
+        {
+          "signal_time": 1779508800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4308900329
+        },
+        {
+          "signal_time": 1779534000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.6268205257
+        },
+        {
+          "signal_time": 1779826500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7148536476
+        },
+        {
+          "signal_time": 1779840000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5361043151
+        },
+        {
+          "signal_time": 1779858000000,
+          "estimated": -0.008908489329806047,
+          "lower": -0.008908489329806047,
+          "upper": -0.008908489329806047,
+          "net_after": -0.008823208829806048
+        },
+        {
+          "signal_time": 1779894000000,
+          "estimated": -0.00985411944,
+          "lower": -0.00985411944,
+          "upper": -0.00985411944,
+          "net_after": -0.72009899544
+        },
+        {
+          "signal_time": 1779921000000,
+          "estimated": -0.0098827104,
+          "lower": -0.0098827104,
+          "upper": -0.0098827104,
+          "net_after": -0.7512402376
+        },
+        {
+          "signal_time": 1779936300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.644176249
+        },
+        {
+          "signal_time": 1779953400000,
+          "estimated": -0.004958913121177646,
+          "lower": -0.004958913121177646,
+          "upper": -0.004958913121177646,
+          "net_after": -0.7061248788211777
+        },
+        {
+          "signal_time": 1780279200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6488434002
+        },
+        {
+          "signal_time": 1780344900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.722644107
+        },
+        {
+          "signal_time": 1780353900000,
+          "estimated": -0.00987344445,
+          "lower": -0.00987344445,
+          "upper": -0.00987344445,
+          "net_after": -0.75924141445
+        },
+        {
+          "signal_time": 1780368300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9272134658
+        },
+        {
+          "signal_time": 1780385400000,
+          "estimated": -0.005893918207680603,
+          "lower": -0.005893918207680603,
+          "upper": -0.005893918207680603,
+          "net_after": -0.9210023748076805
+        },
+        {
+          "signal_time": 1780397100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8541331337
+        },
+        {
+          "signal_time": 1780430400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.1810408424
+        },
+        {
+          "signal_time": 1780458300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.2776978078
+        },
+        {
+          "signal_time": 1780542000000,
+          "estimated": -0.0014870609079894622,
+          "lower": -0.0014870609079894622,
+          "upper": -0.0014870609079894622,
+          "net_after": -1.8839099109079895
+        },
+        {
+          "signal_time": 1780569000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.5825827104
+        },
+        {
+          "signal_time": 1780675200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.1012183405
+        },
+        {
+          "signal_time": 1780689600000,
+          "estimated": 0.0012177706129854696,
+          "lower": 0.0012177706129854696,
+          "upper": 0.0012177706129854696,
+          "net_after": -2.1096206590870143
+        },
+        {
+          "signal_time": 1781017200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.0202044644
+        },
+        {
+          "signal_time": 1781024400000,
+          "estimated": 0.002964069842500114,
+          "lower": 0.002964069842500114,
+          "upper": 0.002964069842500114,
+          "net_after": -1.1002327873574997
+        },
+        {
+          "signal_time": 1781700300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.0262191224
+        },
+        {
+          "signal_time": 1781738100000,
+          "estimated": -0.0025834104825960525,
+          "lower": -0.0025834104825960525,
+          "upper": -0.0025834104825960525,
+          "net_after": -1.0236637784825962
+        },
+        {
+          "signal_time": 1781761500000,
+          "estimated": -0.0018714909600266235,
+          "lower": -0.0018714909600266235,
+          "upper": -0.0018714909600266235,
+          "net_after": -0.0018636828600266235
+        },
+        {
+          "signal_time": 1781811000000,
+          "estimated": -0.005912778836844001,
+          "lower": -0.005912778836844001,
+          "upper": -0.005912778836844001,
+          "net_after": -0.9288993806368441
+        },
+        {
+          "signal_time": 1782223200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.786057168
+        },
+        {
+          "signal_time": 1782331200000,
+          "estimated": 0.0031991361525239995,
+          "lower": 0.0031991361525239995,
+          "upper": 0.0031991361525239995,
+          "net_after": 0.0032314567525239994
+        },
+        {
+          "signal_time": 1782402300000,
+          "estimated": -0.0067440676239640006,
+          "lower": -0.0067440676239640006,
+          "upper": -0.005199572473884,
+          "net_after": -1.890106902023964
+        },
+        {
+          "signal_time": 1782676800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6546749298
+        },
+        {
+          "signal_time": 1782693900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.0680496073
+        },
+        {
+          "signal_time": 1782742500000,
+          "estimated": -0.014563839069454949,
+          "lower": -0.014563839069454949,
+          "upper": -0.014563839069454949,
+          "net_after": -0.014420437869454949
+        },
+        {
+          "signal_time": 1782828000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.9325172421
+        },
+        {
+          "signal_time": 1782845100000,
+          "estimated": -0.00537857133534,
+          "lower": -0.00537857133534,
+          "upper": -0.00537857133534,
+          "net_after": -0.90989440383534
+        },
+        {
+          "signal_time": 1783350000000,
+          "estimated": 0.0,
+          "lower": -0.009884194360000001,
+          "upper": 0.0,
+          "net_after": 1.732700138
+        },
+        {
+          "signal_time": 1783503000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.8201950848
+        },
+        {
+          "signal_time": 1783526400000,
+          "estimated": -0.006036387588000001,
+          "lower": -0.006036387588000001,
+          "upper": -0.006036387588000001,
+          "net_after": -0.005944702088000001
+        },
+        {
+          "signal_time": 1783839600000,
+          "estimated": -0.006149620411875001,
+          "lower": -0.006149620411875001,
+          "upper": -0.006149620411875001,
+          "net_after": 0.5736257945881249
+        },
+        {
+          "signal_time": 1783894500000,
+          "estimated": 0.0,
+          "lower": -0.001479666825,
+          "upper": 0.0,
+          "net_after": 0.526153355
+        },
+        {
+          "signal_time": 1783931400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6349222132
+        },
+        {
+          "signal_time": 1783953900000,
+          "estimated": -0.00970984927547656,
+          "lower": -0.00970984927547656,
+          "upper": -0.00970984927547656,
+          "net_after": -0.7601775623754766
+        },
+        {
+          "signal_time": 1783971900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6492954402
+        },
+        {
+          "signal_time": 1783983600000,
+          "estimated": -0.00806075129664,
+          "lower": -0.00806075129664,
+          "upper": -0.00806075129664,
+          "net_after": 0.93251501530336
+        },
+        {
+          "signal_time": 1784249100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5202947989
+        },
+        {
+          "signal_time": 1784280600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5573097665
+        },
+        {
+          "signal_time": 1784529900000,
+          "estimated": -0.0051578859149999995,
+          "lower": -0.0051578859149999995,
+          "upper": -0.0051578859149999995,
+          "net_after": 1.1980767713849998
+        },
+        {
+          "signal_time": 1784793600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4693967141
+        },
+        {
+          "signal_time": 1784836800000,
+          "estimated": -0.0073962131791328,
+          "lower": -0.0073962131791328,
+          "upper": -0.0073962131791328,
+          "net_after": 0.8409182164208673
+        },
+        {
+          "signal_time": 1784915100000,
+          "estimated": -0.01117267421698363,
+          "lower": -0.01117267421698363,
+          "upper": -0.01117267421698363,
+          "net_after": -0.6464596587169836
+        },
+        {
+          "signal_time": 1785215700000,
+          "estimated": -0.00012155807200000001,
+          "lower": -0.00012155807200000001,
+          "upper": -0.00012155807200000001,
+          "net_after": -0.550366014872
+        },
+        {
+          "signal_time": 1785519000000,
+          "estimated": -0.01051264206171,
+          "lower": -0.01051264206171,
+          "upper": -0.01051264206171,
+          "net_after": -0.48747205446171
+        },
+        {
+          "signal_time": 1785746700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 8.59915e-05
+        },
+        {
+          "signal_time": 1786370400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4813634201
+        },
+        {
+          "signal_time": 1786473900000,
+          "estimated": -0.018126985392779692,
+          "lower": -0.018126985392779692,
+          "upper": -0.018126985392779692,
+          "net_after": 0.7109324023072203
+        },
+        {
+          "signal_time": 1786546800000,
+          "estimated": -0.019852163879272987,
+          "lower": -0.019852163879272987,
+          "upper": -0.019852163879272987,
+          "net_after": 0.37814919882072706
+        },
+        {
+          "signal_time": 1786642200000,
+          "estimated": -0.014141866752370117,
+          "lower": -0.014141866752370117,
+          "upper": -0.014141866752370117,
+          "net_after": -0.7038276681523702
+        },
+        {
+          "signal_time": 1786707000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4145789158
+        },
+        {
+          "signal_time": 1786720500000,
+          "estimated": -0.013596202628359175,
+          "lower": -0.013596202628359175,
+          "upper": -0.013596202628359175,
+          "net_after": 0.22830394377164082
+        },
+        {
+          "signal_time": 1786926600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.5389588304
+        },
+        {
+          "signal_time": 1787756400000,
+          "estimated": -0.006906475828154,
+          "lower": -0.006906475828154,
+          "upper": -0.006906475828154,
+          "net_after": 1.4785941721718459
+        },
+        {
+          "signal_time": 1787936400000,
+          "estimated": -0.02913048754844246,
+          "lower": -0.02913048754844246,
+          "upper": -0.02913048754844246,
+          "net_after": -0.07671045554844247
+        },
+        {
+          "signal_time": 1788281100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.7723160188
+        },
+        {
+          "signal_time": 1788299100000,
+          "estimated": -0.015601842869933689,
+          "lower": -0.015601842869933689,
+          "upper": -0.015601842869933689,
+          "net_after": -0.7741457198699337
+        },
+        {
+          "signal_time": 1788346800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 8.60293e-05
+        },
+        {
+          "signal_time": 1788771600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.471633623
+        },
+        {
+          "signal_time": 1788803100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.4586613117
+        },
+        {
+          "signal_time": 1788838200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.5208403635
+        },
+        {
+          "signal_time": 1788859800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.3566251521
+        }
+      ]
+    }
+  },
+  "eth_a_legacy10": {
+    "file": "eth_a_legacy10.csv",
+    "sha256": "6572cf01e32a2064f4f13de83d06ec8bede8e47540907fe7b82d9c19ad44a4e6",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:ETHUSDT.P",
+      "mode": "A: RSI + BB",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 46,
+      "net": -9.6926179435,
+      "sum_net": -9.6926179435,
+      "gross_profit": 20.721125261,
+      "gross_loss": 30.4137432045,
+      "sum_net_r": -6.7118413033,
+      "win_r": 22.3901926386,
+      "loss_r": 29.1020339419,
+      "candidates": 61,
+      "submitted": 46,
+      "filled": 46,
+      "cost_rejects_independent": 0,
+      "first_reject_total": 15,
+      "bb_without_rsi": 132,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.6813079574478065,
+    "equal_r_pf": 0.7693686524935102,
+    "net_r": {
+      "n": 46,
+      "min": -1.2120477178,
+      "q25": -1.11656623375,
+      "median": -1.0633856101,
+      "q75": 0.8518286781250001,
+      "max": 1.9283026407,
+      "mean": -0.1459095935478261
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 6,
+        "net": -3.893076512,
+        "net_r_mean": -0.41517114775
+      },
+      "2026-03": {
+        "n": 7,
+        "net": -4.780946179,
+        "net_r_mean": -0.6683660149857144
+      },
+      "2026-04": {
+        "n": 4,
+        "net": 1.560412989,
+        "net_r_mean": 0.601690864425
+      },
+      "2026-05": {
+        "n": 8,
+        "net": -2.3743894065,
+        "net_r_mean": -0.390546757025
+      },
+      "2026-06": {
+        "n": 10,
+        "net": -1.8184375185000006,
+        "net_r_mean": -0.24560201955
+      },
+      "2026-07": {
+        "n": 6,
+        "net": -0.5413496675000001,
+        "net_r_mean": -0.12205572619999999
+      },
+      "2026-08": {
+        "n": 4,
+        "net": 0.740802701,
+        "net_r_mean": 0.62380786995
+      },
+      "2026-09": {
+        "n": 1,
+        "net": 1.41436565,
+        "net_r_mean": 1.8684813596
+      }
+    },
+    "first_reject_counts": {
+      "-1": 46,
+      "1": 11,
+      "2": 4
+    },
+    "same_bar_closes": 0,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 3.3196793175,
+      "net": -13.012297261,
+      "pf": 0.572157324617816
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": 0.041181073571230034,
+      "lower": 0.03737693008710425,
+      "upper": 0.041181073571230034,
+      "net_after": -9.65143686992877,
+      "pf_after": 0.6826435353730289,
+      "ledger": [
+        {
+          "signal_time": 1770229800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -3.3948789125
+        },
+        {
+          "signal_time": 1770647400000,
+          "estimated": 0.0003365882841193238,
+          "lower": 0.0003365882841193238,
+          "upper": 0.0003365882841193238,
+          "net_after": 2.7141178832841195
+        },
+        {
+          "signal_time": 1770714000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.471449642
+        },
+        {
+          "signal_time": 1771515000000,
+          "estimated": 0.0157008948242628,
+          "lower": 0.0157008948242628,
+          "upper": 0.0157008948242628,
+          "net_after": 0.0161621988242628
+        },
+        {
+          "signal_time": 1771795800000,
+          "estimated": 0.0033431073437299994,
+          "lower": 0.0033431073437299994,
+          "upper": 0.0033431073437299994,
+          "net_after": -0.59371644665627
+        },
+        {
+          "signal_time": 1772226000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.1439310025
+        },
+        {
+          "signal_time": 1772830800000,
+          "estimated": 0.008117304187739297,
+          "lower": 0.008117304187739297,
+          "upper": 0.008117304187739297,
+          "net_after": -1.1986136388122606
+        },
+        {
+          "signal_time": 1772996400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.006479908
+        },
+        {
+          "signal_time": 1773872100000,
+          "estimated": 0.0003782376730448623,
+          "lower": 0.0003782376730448623,
+          "upper": 0.0003782376730448623,
+          "net_after": -1.3854022343269552
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.0073516606286598354,
+          "lower": 0.0073516606286598354,
+          "upper": 0.0073516606286598354,
+          "net_after": -0.9596104473713402
+        },
+        {
+          "signal_time": 1774217700000,
+          "estimated": 0.005854845156930841,
+          "lower": 0.005854845156930841,
+          "upper": 0.005854845156930841,
+          "net_after": -1.2537316778430692
+        },
+        {
+          "signal_time": 1774555200000,
+          "estimated": 0.00020430360287999996,
+          "lower": 0.00020430360287999996,
+          "upper": 0.00020430360287999996,
+          "net_after": -1.19608546139712
+        },
+        {
+          "signal_time": 1774622700000,
+          "estimated": 0.03091157010102652,
+          "lower": 0.03091157010102652,
+          "upper": 0.03091157010102652,
+          "net_after": 2.2717951101010265
+        },
+        {
+          "signal_time": 1775137500000,
+          "estimated": 0.010273248208920713,
+          "lower": 0.010273248208920713,
+          "upper": 0.010273248208920713,
+          "net_after": 0.010331082208920712
+        },
+        {
+          "signal_time": 1775379600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0004736025
+        },
+        {
+          "signal_time": 1775396700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.915333372
+        },
+        {
+          "signal_time": 1777496400000,
+          "estimated": 0.018374371514730002,
+          "lower": 0.018374371514730002,
+          "upper": 0.018374371514730002,
+          "net_after": 0.6629225520147299
+        },
+        {
+          "signal_time": 1778129100000,
+          "estimated": 0.011974121766265885,
+          "lower": 0.011974121766265885,
+          "upper": 0.011974121766265885,
+          "net_after": -0.6653496902337341
+        },
+        {
+          "signal_time": 1778175900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.902054554
+        },
+        {
+          "signal_time": 1778589900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.670343321
+        },
+        {
+          "signal_time": 1778931000000,
+          "estimated": -0.018341661606578838,
+          "lower": -0.018341661606578838,
+          "upper": -0.018341661606578838,
+          "net_after": 0.4944581483934211
+        },
+        {
+          "signal_time": 1779093900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.173384667
+        },
+        {
+          "signal_time": 1779130800000,
+          "estimated": -0.01576006121508554,
+          "lower": -0.01576006121508554,
+          "upper": -0.01576006121508554,
+          "net_after": -0.015575664715085539
+        },
+        {
+          "signal_time": 1779823800000,
+          "estimated": -0.007283426085079121,
+          "lower": -0.007283426085079121,
+          "upper": -0.007283426085079121,
+          "net_after": -0.9955687410850792
+        },
+        {
+          "signal_time": 1779957000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.822751278
+        },
+        {
+          "signal_time": 1780313400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.650864337
+        },
+        {
+          "signal_time": 1780650000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.149386763
+        },
+        {
+          "signal_time": 1780722900000,
+          "estimated": 0.013227967585109485,
+          "lower": 0.013227967585109485,
+          "upper": 0.013227967585109485,
+          "net_after": 3.3329072850851094
+        },
+        {
+          "signal_time": 1781052300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.107470504
+        },
+        {
+          "signal_time": 1781737200000,
+          "estimated": -0.004593710531387615,
+          "lower": -0.004593710531387615,
+          "upper": -0.004593710531387615,
+          "net_after": -1.3150883365313877
+        },
+        {
+          "signal_time": 1781764200000,
+          "estimated": -0.0006836456113182009,
+          "lower": -0.0006836456113182009,
+          "upper": -0.0006836456113182009,
+          "net_after": -0.9138262256113182
+        },
+        {
+          "signal_time": 1782229500000,
+          "estimated": -0.0029366649535587344,
+          "lower": -0.006740808437684516,
+          "upper": -0.0029366649535587344,
+          "net_after": 1.7716657100464412
+        },
+        {
+          "signal_time": 1782403200000,
+          "estimated": 0.0016357417708500002,
+          "lower": 0.0016357417708500002,
+          "upper": 0.0016357417708500002,
+          "net_after": -2.3006737732291502
+        },
+        {
+          "signal_time": 1782688500000,
+          "estimated": 0.00018253884581725238,
+          "lower": 0.00018253884581725238,
+          "upper": 0.00018253884581725238,
+          "net_after": -1.1472258991541828
+        },
+        {
+          "signal_time": 1782699300000,
+          "estimated": -0.002333551822443003,
+          "lower": -0.002333551822443003,
+          "upper": -0.002333551822443003,
+          "net_after": 2.666024000177557
+        },
+        {
+          "signal_time": 1783527300000,
+          "estimated": -0.007153560242920001,
+          "lower": -0.007153560242920001,
+          "upper": -0.007153560242920001,
+          "net_after": -0.006657361242920001
+        },
+        {
+          "signal_time": 1783926900000,
+          "estimated": -0.00053550845516,
+          "lower": -0.00053550845516,
+          "upper": -0.00053550845516,
+          "net_after": -1.00855911595516
+        },
+        {
+          "signal_time": 1783951200000,
+          "estimated": -0.001944344892178526,
+          "lower": -0.001944344892178526,
+          "upper": -0.001944344892178526,
+          "net_after": -0.8007495448921785
+        },
+        {
+          "signal_time": 1784295900000,
+          "estimated": -0.008871699045998764,
+          "lower": -0.008871699045998764,
+          "upper": -0.008871699045998764,
+          "net_after": 0.7459006109540013
+        },
+        {
+          "signal_time": 1784856600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.169432656
+        },
+        {
+          "signal_time": 1785501900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.659222025
+        },
+        {
+          "signal_time": 1786320000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.676708499
+        },
+        {
+          "signal_time": 1786407300000,
+          "estimated": -0.006191889343295523,
+          "lower": -0.006191889343295523,
+          "upper": -0.006191889343295523,
+          "net_after": 0.6690495646567045
+        },
+        {
+          "signal_time": 1786720500000,
+          "estimated": -0.01005570411785292,
+          "lower": -0.01005570411785292,
+          "upper": -0.01005570411785292,
+          "net_after": 0.10117394588214708
+        },
+        {
+          "signal_time": 1786925700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.631040096
+        },
+        {
+          "signal_time": 1788354000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.41436565
+        }
+      ]
+    },
+    "baseline_regression": {
+      "matched_trades": 46,
+      "fields": [
+        "signal_time",
+        "entry_time",
+        "exit_time",
+        "entry",
+        "exit",
+        "qty",
+        "net",
+        "distance",
+        "reason"
+      ],
+      "source": "eth_trial3_window2_slip10_limit0.csv"
+    }
+  },
+  "eth_b_legacy10": {
+    "file": "eth_b_legacy10.csv",
+    "sha256": "008e47ee339c0442c39e346bb44fd41acb84ccefc179c36baa859e21fda9c20d",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:ETHUSDT.P",
+      "mode": "B: BB only",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 110,
+      "net": 5.290901032,
+      "sum_net": 5.290901032,
+      "gross_profit": 74.365939043,
+      "gross_loss": 69.075038011,
+      "sum_net_r": -0.9851644062,
+      "win_r": 64.4130158926,
+      "loss_r": 65.3981802989,
+      "candidates": 193,
+      "submitted": 110,
+      "filled": 110,
+      "cost_rejects_independent": 0,
+      "first_reject_total": 83,
+      "bb_without_rsi": 132,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 1.0765964259210026,
+    "equal_r_pf": 0.9849359049197188,
+    "net_r": {
+      "n": 110,
+      "min": -1.2831212339,
+      "q25": -1.11636275505,
+      "median": -1.03989965935,
+      "q75": 1.7923843816749998,
+      "max": 2.1111780653,
+      "mean": -0.008956040055454537
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 23,
+        "net": 14.071272567,
+        "net_r_mean": 0.15435698912608697
+      },
+      "2026-03": {
+        "n": 11,
+        "net": -4.973383588,
+        "net_r_mean": -0.45311034952727264
+      },
+      "2026-04": {
+        "n": 8,
+        "net": 6.284282908,
+        "net_r_mean": 0.8654590117500001
+      },
+      "2026-05": {
+        "n": 19,
+        "net": -4.2184522829999995,
+        "net_r_mean": -0.2619756765842105
+      },
+      "2026-06": {
+        "n": 22,
+        "net": -9.4709891905,
+        "net_r_mean": -0.2776881959909091
+      },
+      "2026-07": {
+        "n": 14,
+        "net": -1.487632572,
+        "net_r_mean": -0.2072333067357143
+      },
+      "2026-08": {
+        "n": 10,
+        "net": 6.203514742,
+        "net_r_mean": 0.83301154436
+      },
+      "2026-09": {
+        "n": 3,
+        "net": -1.1177115515,
+        "net_r_mean": -0.2723347958666667
+      }
+    },
+    "first_reject_counts": {
+      "-1": 110,
+      "1": 56,
+      "2": 27
+    },
+    "same_bar_closes": 2,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 9.632262096,
+      "net": -4.341361064,
+      "pf": 0.9371500734706993
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": 0.08501932806467827,
+      "lower": 0.06805962606814397,
+      "upper": 0.09961541989845851,
+      "net_after": 5.375920360064678,
+      "pf_after": 1.0777789743679302,
+      "ledger": [
+        {
+          "signal_time": 1770147000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 5.56149546
+        },
+        {
+          "signal_time": 1770229800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -3.4096072375
+        },
+        {
+          "signal_time": 1770264900000,
+          "estimated": 0.0005025179858556564,
+          "lower": 0.0005025179858556564,
+          "upper": 0.0005025179858556564,
+          "net_after": -2.6301667920141445
+        },
+        {
+          "signal_time": 1770338700000,
+          "estimated": 0.006586398764600588,
+          "lower": 0.006586398764600588,
+          "upper": 0.006586398764600588,
+          "net_after": 9.6388484947646
+        },
+        {
+          "signal_time": 1770633900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.318382228
+        },
+        {
+          "signal_time": 1770714000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4893215
+        },
+        {
+          "signal_time": 1770795000000,
+          "estimated": 0.013046302184517543,
+          "lower": 0.013046302184517543,
+          "upper": 0.013046302184517543,
+          "net_after": 2.4723766061845174
+        },
+        {
+          "signal_time": 1770822900000,
+          "estimated": 0.012788206932433235,
+          "lower": 0.012788206932433235,
+          "upper": 0.012788206932433235,
+          "net_after": 2.6145375359324334
+        },
+        {
+          "signal_time": 1770916500000,
+          "estimated": 0.01391369818068,
+          "lower": 0.01391369818068,
+          "upper": 0.01391369818068,
+          "net_after": 3.62118532918068
+        },
+        {
+          "signal_time": 1771165800000,
+          "estimated": 0.007680702251791987,
+          "lower": 0.007680702251791987,
+          "upper": 0.007680702251791987,
+          "net_after": -1.421119087748208
+        },
+        {
+          "signal_time": 1771199100000,
+          "estimated": 0.011435041448274189,
+          "lower": 0.006035203556034188,
+          "upper": 0.011435041448274189,
+          "net_after": 2.4118768984482744
+        },
+        {
+          "signal_time": 1771454700000,
+          "estimated": 0.013914634083191386,
+          "lower": 0.013914634083191386,
+          "upper": 0.013914634083191386,
+          "net_after": 0.014000667583191387
+        },
+        {
+          "signal_time": 1771511400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.225953249
+        },
+        {
+          "signal_time": 1771518600000,
+          "estimated": 0.008070878483817285,
+          "lower": 0.008070878483817285,
+          "upper": 0.008070878483817285,
+          "net_after": 0.008247494483817284
+        },
+        {
+          "signal_time": 1771777800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.711657477
+        },
+        {
+          "signal_time": 1771795800000,
+          "estimated": 0.00340853018803,
+          "lower": 0.00340853018803,
+          "upper": 0.00340853018803,
+          "net_after": -0.60533516381197
+        },
+        {
+          "signal_time": 1771831800000,
+          "estimated": 0.03709703657640864,
+          "lower": 0.03709703657640864,
+          "upper": 0.03709703657640864,
+          "net_after": 1.8038420165764086
+        },
+        {
+          "signal_time": 1771868700000,
+          "estimated": -0.002644342506986053,
+          "lower": -0.002644342506986053,
+          "upper": -0.002644342506986053,
+          "net_after": -1.6291302945069859
+        },
+        {
+          "signal_time": 1771906500000,
+          "estimated": 0.00451078764552,
+          "lower": 0.00451078764552,
+          "upper": 0.00451078764552,
+          "net_after": -1.50868769235448
+        },
+        {
+          "signal_time": 1772199900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.011090517940308239,
+          "net_after": -1.411898565
+        },
+        {
+          "signal_time": 1772226000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.163844695
+        },
+        {
+          "signal_time": 1772263800000,
+          "estimated": 0.009508713133920002,
+          "lower": 0.009508713133920002,
+          "upper": 0.009508713133920002,
+          "net_after": -1.79517863286608
+        },
+        {
+          "signal_time": 1772273700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.748199328
+        },
+        {
+          "signal_time": 1772830800000,
+          "estimated": 0.008279003474347648,
+          "lower": 0.008279003474347648,
+          "upper": 0.008279003474347648,
+          "net_after": -1.2224904045256524
+        },
+        {
+          "signal_time": 1772975700000,
+          "estimated": 0.007640503584121564,
+          "lower": 0.007640503584121564,
+          "upper": 0.007640503584121564,
+          "net_after": 0.007819369584121565
+        },
+        {
+          "signal_time": 1773869400000,
+          "estimated": 0.000384932145134152,
+          "lower": 0.000384932145134152,
+          "upper": 0.000384932145134152,
+          "net_after": -1.4847512878548659
+        },
+        {
+          "signal_time": 1774149300000,
+          "estimated": 0.0,
+          "lower": -0.0011404600730542894,
+          "upper": 0.0,
+          "net_after": -1.165932581
+        },
+        {
+          "signal_time": 1774181700000,
+          "estimated": 0.007475217950149916,
+          "lower": 0.007475217950149916,
+          "upper": 0.007475217950149916,
+          "net_after": -0.9757383540498501
+        },
+        {
+          "signal_time": 1774217700000,
+          "estimated": 0.005952223038958797,
+          "lower": 0.005952223038958797,
+          "upper": 0.005952223038958797,
+          "net_after": -1.2745837639610411
+        },
+        {
+          "signal_time": 1774505700000,
+          "estimated": -0.0007193146244996283,
+          "lower": -0.0007193146244996283,
+          "upper": -0.0007193146244996283,
+          "net_after": -0.9313244626244996
+        },
+        {
+          "signal_time": 1774555200000,
+          "estimated": 0.00020815838783999998,
+          "lower": 0.00020815838783999998,
+          "upper": 0.00020815838783999998,
+          "net_after": -1.2186531116121602
+        },
+        {
+          "signal_time": 1774617300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.080297036
+        },
+        {
+          "signal_time": 1774622700000,
+          "estimated": 0.03140914064591226,
+          "lower": 0.03140914064591226,
+          "upper": 0.03140914064591226,
+          "net_after": 2.3083632406459125
+        },
+        {
+          "signal_time": 1774825200000,
+          "estimated": 0.00259514052732,
+          "lower": 0.00259514052732,
+          "upper": 0.00259514052732,
+          "net_after": 2.12742980852732
+        },
+        {
+          "signal_time": 1775135700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.523521195
+        },
+        {
+          "signal_time": 1775379600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0004833675
+        },
+        {
+          "signal_time": 1775396700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.934167392
+        },
+        {
+          "signal_time": 1776002400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.760956273
+        },
+        {
+          "signal_time": 1776349800000,
+          "estimated": 0.0038827741085577534,
+          "lower": 0.0038827741085577534,
+          "upper": 0.0038827741085577534,
+          "net_after": 2.0034430021085576
+        },
+        {
+          "signal_time": 1776637800000,
+          "estimated": 0.0009330800539499998,
+          "lower": 0.0009330800539499998,
+          "upper": 0.0009330800539499998,
+          "net_after": 1.92888801505395
+        },
+        {
+          "signal_time": 1777309200000,
+          "estimated": 0.01646179915590394,
+          "lower": 0.01646179915590394,
+          "upper": 0.01646179915590394,
+          "net_after": 0.01685007715590394
+        },
+        {
+          "signal_time": 1777496400000,
+          "estimated": 0.01879102393003,
+          "lower": 0.01879102393003,
+          "upper": 0.01879102393003,
+          "net_after": 0.67795480943003
+        },
+        {
+          "signal_time": 1778129100000,
+          "estimated": 0.012255204436835507,
+          "lower": 0.012255204436835507,
+          "upper": 0.012255204436835507,
+          "net_after": -0.6809682275631646
+        },
+        {
+          "signal_time": 1778175900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.922983894
+        },
+        {
+          "signal_time": 1778550300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.788942901
+        },
+        {
+          "signal_time": 1778588100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.642407441
+        },
+        {
+          "signal_time": 1778606100000,
+          "estimated": -0.0013357103637523567,
+          "lower": -0.0013357103637523567,
+          "upper": -0.0013357103637523567,
+          "net_after": 1.4136452256362477
+        },
+        {
+          "signal_time": 1778689800000,
+          "estimated": -0.011666954520158066,
+          "lower": -0.011666954520158066,
+          "upper": -0.011666954520158066,
+          "net_after": 1.603363245479842
+        },
+        {
+          "signal_time": 1778861700000,
+          "estimated": -0.007148121844499999,
+          "lower": -0.007148121844499999,
+          "upper": -0.007148121844499999,
+          "net_after": -0.8957051093445
+        },
+        {
+          "signal_time": 1778919300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.73492188
+        },
+        {
+          "signal_time": 1778931000000,
+          "estimated": -0.018786063099249253,
+          "lower": -0.018786063099249253,
+          "upper": -0.018786063099249253,
+          "net_after": 0.5064384119007508
+        },
+        {
+          "signal_time": 1779091200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.345324786
+        },
+        {
+          "signal_time": 1779118200000,
+          "estimated": -0.00522763255014,
+          "lower": -0.00522763255014,
+          "upper": -0.00522763255014,
+          "net_after": -1.16181786605014
+        },
+        {
+          "signal_time": 1779508800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.589005879
+        },
+        {
+          "signal_time": 1779540300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.784469916
+        },
+        {
+          "signal_time": 1779765300000,
+          "estimated": -0.0038529212334401956,
+          "lower": -0.0038529212334401956,
+          "upper": -0.0038529212334401956,
+          "net_after": 1.1184254387665598
+        },
+        {
+          "signal_time": 1779812100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.205339123
+        },
+        {
+          "signal_time": 1779823800000,
+          "estimated": -0.007435799015729313,
+          "lower": -0.007435799015729313,
+          "upper": -0.007435799015729313,
+          "net_after": -1.0163965390157292
+        },
+        {
+          "signal_time": 1779889500000,
+          "estimated": -0.0061867563758,
+          "lower": -0.0061867563758,
+          "upper": -0.0061867563758,
+          "net_after": -0.9041463013758
+        },
+        {
+          "signal_time": 1779953400000,
+          "estimated": -0.0025712851068863036,
+          "lower": -0.0025712851068863036,
+          "upper": -0.0025712851068863036,
+          "net_after": -0.8810319331068863
+        },
+        {
+          "signal_time": 1780249500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.618408252
+        },
+        {
+          "signal_time": 1780279200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.874283004
+        },
+        {
+          "signal_time": 1780313400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.663933902
+        },
+        {
+          "signal_time": 1780331400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.824771291
+        },
+        {
+          "signal_time": 1780462800000,
+          "estimated": -0.0100174353548551,
+          "lower": -0.0100174353548551,
+          "upper": -0.0100174353548551,
+          "net_after": -1.654289014354855
+        },
+        {
+          "signal_time": 1780520400000,
+          "estimated": -0.007779417826949999,
+          "lower": -0.007779417826949999,
+          "upper": -0.007779417826949999,
+          "net_after": -0.007654875826949999
+        },
+        {
+          "signal_time": 1780539300000,
+          "estimated": -0.01326831714169617,
+          "lower": -0.01326831714169617,
+          "upper": -0.01326831714169617,
+          "net_after": -1.831926728141696
+        },
+        {
+          "signal_time": 1780650000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.1897336135
+        },
+        {
+          "signal_time": 1780690500000,
+          "estimated": 0.007892820519052915,
+          "lower": 0.007892820519052915,
+          "upper": 0.007892820519052915,
+          "net_after": -2.810891924480947
+        },
+        {
+          "signal_time": 1780722900000,
+          "estimated": 0.013435627986759555,
+          "lower": 0.013435627986759555,
+          "upper": 0.013435627986759555,
+          "net_after": 3.3852292204867593
+        },
+        {
+          "signal_time": 1781047800000,
+          "estimated": 0.00411404496144,
+          "lower": 0.00411404496144,
+          "upper": 0.00411404496144,
+          "net_after": -1.02917488903856
+        },
+        {
+          "signal_time": 1781068500000,
+          "estimated": 0.004637970701279999,
+          "lower": 0.004637970701279999,
+          "upper": 0.004637970701279999,
+          "net_after": -1.03346668729872
+        },
+        {
+          "signal_time": 1781449200000,
+          "estimated": 0.0019232412202800002,
+          "lower": 0.0019232412202800002,
+          "upper": 0.0019232412202800002,
+          "net_after": 0.90700815122028
+        },
+        {
+          "signal_time": 1781699400000,
+          "estimated": 0.0007472932709177936,
+          "lower": 0.0007472932709177936,
+          "upper": 0.0007472932709177936,
+          "net_after": 1.7550261052709177
+        },
+        {
+          "signal_time": 1781737200000,
+          "estimated": -0.004674728353810677,
+          "lower": -0.004674728353810677,
+          "upper": -0.004674728353810677,
+          "net_after": -1.3382821343538107
+        },
+        {
+          "signal_time": 1781764200000,
+          "estimated": -0.0006956604726770445,
+          "lower": -0.0006956604726770445,
+          "upper": -0.0006956604726770445,
+          "net_after": -0.929886440472677
+        },
+        {
+          "signal_time": 1781811000000,
+          "estimated": -0.006598799606984409,
+          "lower": -0.006598799606984409,
+          "upper": -0.006598799606984409,
+          "net_after": -1.2154014381069844
+        },
+        {
+          "signal_time": 1782223200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.986807743
+        },
+        {
+          "signal_time": 1782331200000,
+          "estimated": -0.004958572106661096,
+          "lower": -0.004958572106661096,
+          "upper": -0.004958572106661096,
+          "net_after": -0.004359586106661096
+        },
+        {
+          "signal_time": 1782403200000,
+          "estimated": 0.00165661247925,
+          "lower": 0.00165661247925,
+          "upper": 0.00165661247925,
+          "net_after": -2.33002846252075
+        },
+        {
+          "signal_time": 1782444600000,
+          "estimated": 0.0020179321933485373,
+          "lower": 0.0020179321933485373,
+          "upper": 0.0020179321933485373,
+          "net_after": 0.002660766693348537
+        },
+        {
+          "signal_time": 1782688500000,
+          "estimated": 0.00018515484838469714,
+          "lower": 0.00018515484838469714,
+          "upper": 0.00018515484838469714,
+          "net_after": -1.1636670346516154
+        },
+        {
+          "signal_time": 1782699300000,
+          "estimated": -0.002367101289538829,
+          "lower": -0.002367101289538829,
+          "upper": -0.002367101289538829,
+          "net_after": 2.704353418710461
+        },
+        {
+          "signal_time": 1783347300000,
+          "estimated": 0.0,
+          "lower": -0.00710830430178,
+          "upper": 0.0,
+          "net_after": 2.156621891
+        },
+        {
+          "signal_time": 1783503000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.971857728
+        },
+        {
+          "signal_time": 1783527300000,
+          "estimated": -0.007253785255080001,
+          "lower": -0.007253785255080001,
+          "upper": -0.007253785255080001,
+          "net_after": -0.006750634255080001
+        },
+        {
+          "signal_time": 1783918800000,
+          "estimated": -0.00054325541292,
+          "lower": -0.00054325541292,
+          "upper": -0.00054325541292,
+          "net_after": -1.2057925699129202
+        },
+        {
+          "signal_time": 1783953000000,
+          "estimated": -0.0019688240544901265,
+          "lower": -0.0019688240544901265,
+          "upper": -0.0019688240544901265,
+          "net_after": -0.8970715455544902
+        },
+        {
+          "signal_time": 1783979100000,
+          "estimated": -0.00012710794972434049,
+          "lower": -0.00012710794972434049,
+          "upper": -0.00012710794972434049,
+          "net_after": 1.3838633960502758
+        },
+        {
+          "signal_time": 1784277900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.786750647
+        },
+        {
+          "signal_time": 1784792700000,
+          "estimated": 0.0033110997294600007,
+          "lower": 0.0,
+          "upper": 0.0033110997294600007,
+          "net_after": 0.003536603729460001
+        },
+        {
+          "signal_time": 1784847600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.00113547446469,
+          "net_after": -0.6895956285
+        },
+        {
+          "signal_time": 1784856600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.184995448
+        },
+        {
+          "signal_time": 1784904300000,
+          "estimated": -0.009392040239057289,
+          "lower": -0.009392040239057289,
+          "upper": -0.009392040239057289,
+          "net_after": 0.2003120982609427
+        },
+        {
+          "signal_time": 1785484800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.74191192
+        },
+        {
+          "signal_time": 1785498300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.609526935
+        },
+        {
+          "signal_time": 1785518100000,
+          "estimated": -0.014774243193573285,
+          "lower": -0.014774243193573285,
+          "upper": -0.014774243193573285,
+          "net_after": -0.5384525571935732
+        },
+        {
+          "signal_time": 1785610800000,
+          "estimated": -0.0027839439360000003,
+          "lower": -0.0027839439360000003,
+          "upper": -0.0027839439360000003,
+          "net_after": 1.175057656064
+        },
+        {
+          "signal_time": 1785746700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 1.161379072
+        },
+        {
+          "signal_time": 1786320000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.6859243735
+        },
+        {
+          "signal_time": 1786407300000,
+          "estimated": -0.006274290912502878,
+          "lower": -0.006274290912502878,
+          "upper": -0.006274290912502878,
+          "net_after": 0.6779532660874972
+        },
+        {
+          "signal_time": 1786717800000,
+          "estimated": -0.010247241339145358,
+          "lower": -0.010247241339145358,
+          "upper": -0.010247241339145358,
+          "net_after": 0.5244368411608546
+        },
+        {
+          "signal_time": 1786917600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -0.477575157
+        },
+        {
+          "signal_time": 1786925700000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.640637664
+        },
+        {
+          "signal_time": 1787692500000,
+          "estimated": -0.01330080513223,
+          "lower": -0.01330080513223,
+          "upper": -0.01330080513223,
+          "net_after": -0.01305937313223
+        },
+        {
+          "signal_time": 1787957100000,
+          "estimated": -0.010478880861980275,
+          "lower": -0.010478880861980275,
+          "upper": -0.010478880861980275,
+          "net_after": 0.3135771241380197
+        },
+        {
+          "signal_time": 1788133500000,
+          "estimated": -0.013818504506682016,
+          "lower": -0.013818504506682016,
+          "upper": -0.0114484050779,
+          "net_after": 2.830128355493318
+        },
+        {
+          "signal_time": 1788288300000,
+          "estimated": -0.005228295724117229,
+          "lower": -0.005228295724117229,
+          "upper": -0.005228295724117229,
+          "net_after": -1.2711531427241172
+        },
+        {
+          "signal_time": 1788350400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 0.0003062775
+        },
+        {
+          "signal_time": 1788847200000,
+          "estimated": 0.0004920327682199999,
+          "lower": 0.0004920327682199999,
+          "upper": 0.0004920327682199999,
+          "net_after": 0.14839905076822
+        }
+      ]
+    }
+  },
+  "soph_a_final_regression": {
+    "file": "soph_a_final_regression.csv",
+    "sha256": "dc0e804803a408c3aa791a302e0fb529c90304921694d6a95e953993190de015",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "mode": "A: RSI + BB",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 31,
+      "net": 9.5055959818,
+      "sum_net": 9.5055959818,
+      "gross_profit": 35.7720304667,
+      "gross_loss": 26.2664344849,
+      "sum_net_r": 3.7364889529,
+      "win_r": 21.2466509048,
+      "loss_r": 17.5101619519,
+      "candidates": 73,
+      "submitted": 31,
+      "filled": 31,
+      "cost_rejects_independent": 35,
+      "first_reject_total": 42,
+      "bb_without_rsi": 171,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 1.361891370804993,
+    "equal_r_pf": 1.213389742683595,
+    "net_r": {
+      "n": 31,
+      "min": -1.2122590361,
+      "q25": -1.1623475867500002,
+      "median": 0.0021147186,
+      "q75": 1.9244076271,
+      "max": 1.9777623529,
+      "mean": 0.12053190171612903
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 7,
+        "net": 18.5731242643,
+        "net_r_mean": 1.2186813469571427
+      },
+      "2026-03": {
+        "n": 5,
+        "net": -0.045258281299999904,
+        "net_r_mean": -0.09212463416000001
+      },
+      "2026-04": {
+        "n": 4,
+        "net": -2.0932784776,
+        "net_r_mean": -0.41862026069999997
+      },
+      "2026-05": {
+        "n": 7,
+        "net": -2.7893880371,
+        "net_r_mean": -0.2875993705
+      },
+      "2026-06": {
+        "n": 8,
+        "net": -4.1396034864,
+        "net_r_mean": -0.08074758355
+      },
+      "2026-07": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      },
+      "2026-08": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      },
+      "2026-09": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      }
+    },
+    "first_reject_counts": {
+      "-1": 31,
+      "1": 6,
+      "3": 33,
+      "2": 3
+    },
+    "same_bar_closes": 1,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 9.3341571139,
+      "net": 0.17143886799999905,
+      "pf": 1.006526918150941
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": 0.04185810814114214,
+      "lower": 0.031685302480983134,
+      "upper": 0.04538644835066843,
+      "net_after": 9.54745409004114,
+      "pf_after": 1.3633325573644006,
+      "ledger": [
+        {
+          "signal_time": 1770145200000,
+          "estimated": 0.045265399204494024,
+          "lower": 0.045265399204494024,
+          "upper": 0.045265399204494024,
+          "net_after": 0.04991279920449403
+        },
+        {
+          "signal_time": 1770184800000,
+          "estimated": 0.014194464760941529,
+          "lower": 0.014194464760941529,
+          "upper": 0.014194464760941529,
+          "net_after": 2.6108642763609415
+        },
+        {
+          "signal_time": 1770345000000,
+          "estimated": -0.009463121545516793,
+          "lower": -0.009463121545516793,
+          "upper": -0.009463121545516793,
+          "net_after": 9.324693992354483
+        },
+        {
+          "signal_time": 1770640200000,
+          "estimated": -0.005135869772600001,
+          "lower": -0.005135869772600001,
+          "upper": -0.005135869772600001,
+          "net_after": 2.7508034504274
+        },
+        {
+          "signal_time": 1770799500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0006839793366415682,
+          "net_after": 2.7624966093
+        },
+        {
+          "signal_time": 1771469100000,
+          "estimated": 0.004041448530698935,
+          "lower": 0.004041448530698935,
+          "upper": 0.004041448530698935,
+          "net_after": -1.551881734569301
+        },
+        {
+          "signal_time": 1771831800000,
+          "estimated": -0.0024413517281995003,
+          "lower": -0.0024413517281995003,
+          "upper": -0.0024413517281995003,
+          "net_after": 2.6726958406718
+        },
+        {
+          "signal_time": 1772461800000,
+          "estimated": 0.0034801700083618003,
+          "lower": 0.0034801700083618003,
+          "upper": 0.0034801700083618003,
+          "net_after": 0.0141356369083618
+        },
+        {
+          "signal_time": 1772514000000,
+          "estimated": 0.010593096544811489,
+          "lower": 0.010593096544811489,
+          "upper": 0.010593096544811489,
+          "net_after": -1.3919372291551884
+        },
+        {
+          "signal_time": 1772550900000,
+          "estimated": 0.05526472360883025,
+          "lower": 0.05526472360883025,
+          "upper": 0.05526472360883025,
+          "net_after": 0.060276324408830254
+        },
+        {
+          "signal_time": 1772856900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2599338814
+        },
+        {
+          "signal_time": 1773867600000,
+          "estimated": -0.005090844225250001,
+          "lower": -0.005090844225250001,
+          "upper": -0.005090844225250001,
+          "net_after": 2.59644801387475
+        },
+        {
+          "signal_time": 1775140200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4154567407
+        },
+        {
+          "signal_time": 1775156400000,
+          "estimated": 0.020826638811702488,
+          "lower": 0.020826638811702488,
+          "upper": 0.023670999684587208,
+          "net_after": 2.0667881555117025
+        },
+        {
+          "signal_time": 1775973600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2724178559
+        },
+        {
+          "signal_time": 1776571200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4513653977
+        },
+        {
+          "signal_time": 1778612400000,
+          "estimated": -0.020313156306366,
+          "lower": -0.020313156306366,
+          "upper": -0.020313156306366,
+          "net_after": 2.746056908893634
+        },
+        {
+          "signal_time": 1778716800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.54307369
+        },
+        {
+          "signal_time": 1779069600000,
+          "estimated": -0.005050768368027001,
+          "lower": -0.005050768368027001,
+          "upper": -0.005050768368027001,
+          "net_after": -2.0169733677680273
+        },
+        {
+          "signal_time": 1779120000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.6773565225
+        },
+        {
+          "signal_time": 1779830100000,
+          "estimated": -0.005026990233717001,
+          "lower": -0.010047527317938001,
+          "upper": -0.005026990233717001,
+          "net_after": -1.335559304633717
+        },
+        {
+          "signal_time": 1779964200000,
+          "estimated": -0.0050309519619290005,
+          "lower": -0.0050309519619290005,
+          "upper": -0.0050309519619290005,
+          "net_after": -1.477125851861929
+        },
+        {
+          "signal_time": 1780247700000,
+          "estimated": -0.010197297958308999,
+          "lower": -0.010197297958308999,
+          "upper": -0.010197297958308999,
+          "net_after": 2.469024625941691
+        },
+        {
+          "signal_time": 1780325100000,
+          "estimated": -0.00313087559232048,
+          "lower": -0.00313087559232048,
+          "upper": -0.00313087559232048,
+          "net_after": 2.9084084414076794
+        },
+        {
+          "signal_time": 1780449300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.0832615193
+        },
+        {
+          "signal_time": 1780531200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2939619968
+        },
+        {
+          "signal_time": 1781024400000,
+          "estimated": -0.015340287213124002,
+          "lower": -0.015340287213124002,
+          "upper": -0.015340287213124002,
+          "net_after": 0.00016257578687599826
+        },
+        {
+          "signal_time": 1781623800000,
+          "estimated": -0.0101634444104,
+          "lower": -0.015315712986338,
+          "upper": -0.0101634444104,
+          "net_after": 2.7921391376896
+        },
+        {
+          "signal_time": 1782403200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -3.1659671545
+        },
+        {
+          "signal_time": 1782417600000,
+          "estimated": -6.06795400116e-05,
+          "lower": -6.06795400116e-05,
+          "upper": -6.06795400116e-05,
+          "net_after": -2.3306970831400116
+        },
+        {
+          "signal_time": 1782693900000,
+          "estimated": -0.015362194472928001,
+          "lower": -0.015362194472928001,
+          "upper": -0.015362194472928001,
+          "net_after": -0.010483368772928003
+        }
+      ]
+    },
+    "baseline_regression": {
+      "matched_trades": 31,
+      "fields": [
+        "signal_time",
+        "entry_time",
+        "exit_time",
+        "entry",
+        "exit",
+        "qty",
+        "net",
+        "distance",
+        "reason"
+      ],
+      "source": "soph_trial3_window2_slip10_limit0.csv"
+    }
+  },
+  "soph_a_legacy10": {
+    "file": "soph_a_legacy10.csv",
+    "sha256": "dc0e804803a408c3aa791a302e0fb529c90304921694d6a95e953993190de015",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "mode": "A: RSI + BB",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 31,
+      "net": 9.5055959818,
+      "sum_net": 9.5055959818,
+      "gross_profit": 35.7720304667,
+      "gross_loss": 26.2664344849,
+      "sum_net_r": 3.7364889529,
+      "win_r": 21.2466509048,
+      "loss_r": 17.5101619519,
+      "candidates": 73,
+      "submitted": 31,
+      "filled": 31,
+      "cost_rejects_independent": 35,
+      "first_reject_total": 42,
+      "bb_without_rsi": 171,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 1.361891370804993,
+    "equal_r_pf": 1.213389742683595,
+    "net_r": {
+      "n": 31,
+      "min": -1.2122590361,
+      "q25": -1.1623475867500002,
+      "median": 0.0021147186,
+      "q75": 1.9244076271,
+      "max": 1.9777623529,
+      "mean": 0.12053190171612903
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 7,
+        "net": 18.5731242643,
+        "net_r_mean": 1.2186813469571427
+      },
+      "2026-03": {
+        "n": 5,
+        "net": -0.045258281299999904,
+        "net_r_mean": -0.09212463416000001
+      },
+      "2026-04": {
+        "n": 4,
+        "net": -2.0932784776,
+        "net_r_mean": -0.41862026069999997
+      },
+      "2026-05": {
+        "n": 7,
+        "net": -2.7893880371,
+        "net_r_mean": -0.2875993705
+      },
+      "2026-06": {
+        "n": 8,
+        "net": -4.1396034864,
+        "net_r_mean": -0.08074758355
+      },
+      "2026-07": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      },
+      "2026-08": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      },
+      "2026-09": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      }
+    },
+    "first_reject_counts": {
+      "-1": 31,
+      "1": 6,
+      "3": 33,
+      "2": 3
+    },
+    "same_bar_closes": 1,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 9.3341571139,
+      "net": 0.17143886799999905,
+      "pf": 1.006526918150941
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": 0.04185810814114214,
+      "lower": 0.031685302480983134,
+      "upper": 0.04538644835066843,
+      "net_after": 9.54745409004114,
+      "pf_after": 1.3633325573644006,
+      "ledger": [
+        {
+          "signal_time": 1770145200000,
+          "estimated": 0.045265399204494024,
+          "lower": 0.045265399204494024,
+          "upper": 0.045265399204494024,
+          "net_after": 0.04991279920449403
+        },
+        {
+          "signal_time": 1770184800000,
+          "estimated": 0.014194464760941529,
+          "lower": 0.014194464760941529,
+          "upper": 0.014194464760941529,
+          "net_after": 2.6108642763609415
+        },
+        {
+          "signal_time": 1770345000000,
+          "estimated": -0.009463121545516793,
+          "lower": -0.009463121545516793,
+          "upper": -0.009463121545516793,
+          "net_after": 9.324693992354483
+        },
+        {
+          "signal_time": 1770640200000,
+          "estimated": -0.005135869772600001,
+          "lower": -0.005135869772600001,
+          "upper": -0.005135869772600001,
+          "net_after": 2.7508034504274
+        },
+        {
+          "signal_time": 1770799500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0006839793366415682,
+          "net_after": 2.7624966093
+        },
+        {
+          "signal_time": 1771469100000,
+          "estimated": 0.004041448530698935,
+          "lower": 0.004041448530698935,
+          "upper": 0.004041448530698935,
+          "net_after": -1.551881734569301
+        },
+        {
+          "signal_time": 1771831800000,
+          "estimated": -0.0024413517281995003,
+          "lower": -0.0024413517281995003,
+          "upper": -0.0024413517281995003,
+          "net_after": 2.6726958406718
+        },
+        {
+          "signal_time": 1772461800000,
+          "estimated": 0.0034801700083618003,
+          "lower": 0.0034801700083618003,
+          "upper": 0.0034801700083618003,
+          "net_after": 0.0141356369083618
+        },
+        {
+          "signal_time": 1772514000000,
+          "estimated": 0.010593096544811489,
+          "lower": 0.010593096544811489,
+          "upper": 0.010593096544811489,
+          "net_after": -1.3919372291551884
+        },
+        {
+          "signal_time": 1772550900000,
+          "estimated": 0.05526472360883025,
+          "lower": 0.05526472360883025,
+          "upper": 0.05526472360883025,
+          "net_after": 0.060276324408830254
+        },
+        {
+          "signal_time": 1772856900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2599338814
+        },
+        {
+          "signal_time": 1773867600000,
+          "estimated": -0.005090844225250001,
+          "lower": -0.005090844225250001,
+          "upper": -0.005090844225250001,
+          "net_after": 2.59644801387475
+        },
+        {
+          "signal_time": 1775140200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4154567407
+        },
+        {
+          "signal_time": 1775156400000,
+          "estimated": 0.020826638811702488,
+          "lower": 0.020826638811702488,
+          "upper": 0.023670999684587208,
+          "net_after": 2.0667881555117025
+        },
+        {
+          "signal_time": 1775973600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2724178559
+        },
+        {
+          "signal_time": 1776571200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4513653977
+        },
+        {
+          "signal_time": 1778612400000,
+          "estimated": -0.020313156306366,
+          "lower": -0.020313156306366,
+          "upper": -0.020313156306366,
+          "net_after": 2.746056908893634
+        },
+        {
+          "signal_time": 1778716800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.54307369
+        },
+        {
+          "signal_time": 1779069600000,
+          "estimated": -0.005050768368027001,
+          "lower": -0.005050768368027001,
+          "upper": -0.005050768368027001,
+          "net_after": -2.0169733677680273
+        },
+        {
+          "signal_time": 1779120000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.6773565225
+        },
+        {
+          "signal_time": 1779830100000,
+          "estimated": -0.005026990233717001,
+          "lower": -0.010047527317938001,
+          "upper": -0.005026990233717001,
+          "net_after": -1.335559304633717
+        },
+        {
+          "signal_time": 1779964200000,
+          "estimated": -0.0050309519619290005,
+          "lower": -0.0050309519619290005,
+          "upper": -0.0050309519619290005,
+          "net_after": -1.477125851861929
+        },
+        {
+          "signal_time": 1780247700000,
+          "estimated": -0.010197297958308999,
+          "lower": -0.010197297958308999,
+          "upper": -0.010197297958308999,
+          "net_after": 2.469024625941691
+        },
+        {
+          "signal_time": 1780325100000,
+          "estimated": -0.00313087559232048,
+          "lower": -0.00313087559232048,
+          "upper": -0.00313087559232048,
+          "net_after": 2.9084084414076794
+        },
+        {
+          "signal_time": 1780449300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.0832615193
+        },
+        {
+          "signal_time": 1780531200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2939619968
+        },
+        {
+          "signal_time": 1781024400000,
+          "estimated": -0.015340287213124002,
+          "lower": -0.015340287213124002,
+          "upper": -0.015340287213124002,
+          "net_after": 0.00016257578687599826
+        },
+        {
+          "signal_time": 1781623800000,
+          "estimated": -0.0101634444104,
+          "lower": -0.015315712986338,
+          "upper": -0.0101634444104,
+          "net_after": 2.7921391376896
+        },
+        {
+          "signal_time": 1782403200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -3.1659671545
+        },
+        {
+          "signal_time": 1782417600000,
+          "estimated": -6.06795400116e-05,
+          "lower": -6.06795400116e-05,
+          "upper": -6.06795400116e-05,
+          "net_after": -2.3306970831400116
+        },
+        {
+          "signal_time": 1782693900000,
+          "estimated": -0.015362194472928001,
+          "lower": -0.015362194472928001,
+          "upper": -0.015362194472928001,
+          "net_after": -0.010483368772928003
+        }
+      ]
+    },
+    "baseline_regression": {
+      "matched_trades": 31,
+      "fields": [
+        "signal_time",
+        "entry_time",
+        "exit_time",
+        "entry",
+        "exit",
+        "qty",
+        "net",
+        "distance",
+        "reason"
+      ],
+      "source": "soph_trial3_window2_slip10_limit0.csv"
+    }
+  },
+  "soph_b_legacy10": {
+    "file": "soph_b_legacy10.csv",
+    "sha256": "9b73edf02c56d9809b51979e1406557caeb5f97d6a75432e5e85fcacb9898713",
+    "audit": {
+      "kind": "audit",
+      "revision": "v3.2-20260911",
+      "symbol": "BINANCE:SOPHUSDT.P",
+      "mode": "B: BB only",
+      "window": "Frozen history",
+      "cost_mode": "Legacy 10 ticks",
+      "model_ticks": 10,
+      "model_fee_pct": 0.05,
+      "from_time": 1769904000000,
+      "to_time": 1788865200000,
+      "closed": 70,
+      "net": -19.060690243,
+      "sum_net": -19.060690243,
+      "gross_profit": 61.9748208058,
+      "gross_loss": 81.0355110488,
+      "sum_net_r": -14.9648115431,
+      "win_r": 35.1610064995,
+      "loss_r": 50.1258180426,
+      "candidates": 244,
+      "submitted": 70,
+      "filled": 70,
+      "cost_rejects_independent": 121,
+      "first_reject_total": 174,
+      "bb_without_rsi": 171,
+      "execution_costs": "Properties; verify separately",
+      "funding": "not included"
+    },
+    "pf": 0.7647859562285957,
+    "equal_r_pf": 0.7014550160549661,
+    "net_r": {
+      "n": 70,
+      "min": -1.2144770115,
+      "q25": -1.164543358625,
+      "median": -1.1115496252,
+      "q75": 1.41302923265,
+      "max": 1.9683203125,
+      "mean": -0.2137830220385714
+    },
+    "monthly_entry_cohorts": {
+      "2026-02": {
+        "n": 15,
+        "net": 6.6580245173,
+        "net_r_mean": 0.15378756020666667
+      },
+      "2026-03": {
+        "n": 12,
+        "net": 1.6848849806000001,
+        "net_r_mean": 0.05299115971666667
+      },
+      "2026-04": {
+        "n": 7,
+        "net": -2.7866683232,
+        "net_r_mean": -0.31375651709999997
+      },
+      "2026-05": {
+        "n": 14,
+        "net": -9.6825072171,
+        "net_r_mean": -0.5057240116714287
+      },
+      "2026-06": {
+        "n": 18,
+        "net": -24.9877318028,
+        "net_r_mean": -0.6633621541277779
+      },
+      "2026-07": {
+        "n": 0,
+        "net": 0,
+        "net_r_mean": null
+      },
+      "2026-08": {
+        "n": 2,
+        "net": -1.7895270403,
+        "net_r_mean": -0.31189025470000004
+      },
+      "2026-09": {
+        "n": 2,
+        "net": 11.8428346427,
+        "net_r_mean": 1.9666061022
+      }
+    },
+    "first_reject_counts": {
+      "-1": 70,
+      "2": 17,
+      "1": 46,
+      "3": 111
+    },
+    "same_bar_closes": 1,
+    "remove_largest_existing_ledger_only": {
+      "largest_net": 8.4297241113,
+      "net": -27.4904143541,
+      "pf": 0.6607608936081504
+    },
+    "funding": {
+      "method": "Entry<=funding<exit timestamp join; bar boundary range retained; not an actual account bill",
+      "estimated": 0.2646172705335011,
+      "lower": 0.22615481338775925,
+      "upper": 0.2786557234656385,
+      "net_after": -18.796072972266497,
+      "pf_after": 0.7680807460468236,
+      "ledger": [
+        {
+          "signal_time": 1770130800000,
+          "estimated": 0.05656893754841411,
+          "lower": 0.05656893754841411,
+          "upper": 0.05656893754841411,
+          "net_after": -1.7132839669515858
+        },
+        {
+          "signal_time": 1770164100000,
+          "estimated": 0.012532907797240079,
+          "lower": 0.012532907797240079,
+          "upper": 0.012532907797240079,
+          "net_after": -2.0672949876027595
+        },
+        {
+          "signal_time": 1770226200000,
+          "estimated": 0.018663222610085854,
+          "lower": 0.018663222610085854,
+          "upper": 0.018663222610085854,
+          "net_after": -2.491100487489914
+        },
+        {
+          "signal_time": 1770301800000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.3658937336
+        },
+        {
+          "signal_time": 1770341400000,
+          "estimated": -0.02008854910110487,
+          "lower": -0.02008854910110487,
+          "upper": -0.02008854910110487,
+          "net_after": 8.409635562198895
+        },
+        {
+          "signal_time": 1770630300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4711434282
+        },
+        {
+          "signal_time": 1770640200000,
+          "estimated": -0.0050663271724,
+          "lower": -0.0050663271724,
+          "upper": -0.0050663271724,
+          "net_after": 2.7135560058276
+        },
+        {
+          "signal_time": 1770795000000,
+          "estimated": 0.003187394942484059,
+          "lower": 0.003187394942484059,
+          "upper": 0.003867365800449563,
+          "net_after": 2.750284356242484
+        },
+        {
+          "signal_time": 1771192800000,
+          "estimated": 0.03696164852967943,
+          "lower": 0.03696164852967943,
+          "upper": 0.03696164852967943,
+          "net_after": 0.04063365862967943
+        },
+        {
+          "signal_time": 1771428600000,
+          "estimated": 0.0037655773750034094,
+          "lower": 0.0037655773750034094,
+          "upper": 0.0037655773750034094,
+          "net_after": -1.5483790469249967
+        },
+        {
+          "signal_time": 1771463700000,
+          "estimated": 0.003979805331944182,
+          "lower": 0.003979805331944182,
+          "upper": 0.003979805331944182,
+          "net_after": -1.646684513568056
+        },
+        {
+          "signal_time": 1771496100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": 2.2426640597
+        },
+        {
+          "signal_time": 1771826400000,
+          "estimated": -0.0024061412376747506,
+          "lower": -0.0024061412376747506,
+          "upper": -0.0024061412376747506,
+          "net_after": 2.9099722091623255
+        },
+        {
+          "signal_time": 1771902900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.01054256388061968,
+          "net_after": -1.8009095436
+        },
+        {
+          "signal_time": 1771920000000,
+          "estimated": -0.0050461796115,
+          "lower": -0.0050461796115,
+          "upper": -0.0050461796115,
+          "net_after": 2.7990206704885
+        },
+        {
+          "signal_time": 1772435700000,
+          "estimated": 0.00135301013683836,
+          "lower": 0.00135301013683836,
+          "upper": 0.00135301013683836,
+          "net_after": 2.9434102765368384
+        },
+        {
+          "signal_time": 1772461800000,
+          "estimated": 0.0034495117125326,
+          "lower": 0.0034495117125326,
+          "upper": 0.0034495117125326,
+          "net_after": 0.0140111101125326
+        },
+        {
+          "signal_time": 1772514000000,
+          "estimated": 0.010499777773836145,
+          "lower": 0.010499777773836145,
+          "upper": 0.010499777773836145,
+          "net_after": -1.379675104326164
+        },
+        {
+          "signal_time": 1772539200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.8132429147
+        },
+        {
+          "signal_time": 1772550900000,
+          "estimated": 0.054679354727006135,
+          "lower": 0.054679354727006135,
+          "upper": 0.054679354727006135,
+          "net_after": 0.05963787222700614
+        },
+        {
+          "signal_time": 1772595900000,
+          "estimated": 0.09080488168076042,
+          "lower": 0.07195853242027758,
+          "upper": 0.09080488168076042,
+          "net_after": 2.9628026942807604
+        },
+        {
+          "signal_time": 1772835300000,
+          "estimated": -0.0050569804019399995,
+          "lower": -0.0050569804019399995,
+          "upper": -0.0050569804019399995,
+          "net_after": -1.28919413720194
+        },
+        {
+          "signal_time": 1772856900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2485554292
+        },
+        {
+          "signal_time": 1773860400000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.7138221032
+        },
+        {
+          "signal_time": 1773867600000,
+          "estimated": -0.005036280551750001,
+          "lower": -0.005036280551750001,
+          "upper": -0.005036280551750001,
+          "net_after": 2.56861928144825
+        },
+        {
+          "signal_time": 1774662300000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.3862560493
+        },
+        {
+          "signal_time": 1774671300000,
+          "estimated": 0.16922552662365853,
+          "lower": 0.16922552662365853,
+          "upper": 0.16922552662365853,
+          "net_after": 2.2870682856236586
+        },
+        {
+          "signal_time": 1775140200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.4013025556
+        },
+        {
+          "signal_time": 1775156400000,
+          "estimated": 0.020618379228700325,
+          "lower": 0.020618379228700325,
+          "upper": 0.023434297422252566,
+          "net_after": 2.0461209493287003
+        },
+        {
+          "signal_time": 1775973600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.2596939861
+        },
+        {
+          "signal_time": 1776569400000,
+          "estimated": -0.002498943321237,
+          "lower": -0.002498943321237,
+          "upper": -0.002498943321237,
+          "net_after": -1.471763235921237
+        },
+        {
+          "signal_time": 1777279500000,
+          "estimated": -0.005001389822100001,
+          "lower": -0.005001389822100001,
+          "upper": -0.005001389822100001,
+          "net_after": -1.4464681063220999
+        },
+        {
+          "signal_time": 1777306500000,
+          "estimated": -0.0101323875879,
+          "lower": -0.0101323875879,
+          "upper": -0.0101323875879,
+          "net_after": -0.006710492387899999
+        },
+        {
+          "signal_time": 1777493700000,
+          "estimated": 0.022122440866570114,
+          "lower": 0.022122440866570114,
+          "upper": 0.022122440866570114,
+          "net_after": 0.7782572031665701
+        },
+        {
+          "signal_time": 1777890600000,
+          "estimated": -0.007356397688431322,
+          "lower": -0.007356397688431322,
+          "upper": -0.007356397688431322,
+          "net_after": -1.2272699207884312
+        },
+        {
+          "signal_time": 1778588100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.5991759315
+        },
+        {
+          "signal_time": 1778610600000,
+          "estimated": -0.0200522888699595,
+          "lower": -0.0200522888699595,
+          "upper": -0.0200522888699595,
+          "net_after": 2.7966481416300404
+        },
+        {
+          "signal_time": 1778713200000,
+          "estimated": -0.004983863546389,
+          "lower": -0.004983863546389,
+          "upper": -0.004983863546389,
+          "net_after": -1.560533009046389
+        },
+        {
+          "signal_time": 1778868000000,
+          "estimated": 0.026627232030213492,
+          "lower": 0.026627232030213492,
+          "upper": 0.026627232030213492,
+          "net_after": -1.4723797281697866
+        },
+        {
+          "signal_time": 1778932800000,
+          "estimated": 0.009785541852743296,
+          "lower": 0.009785541852743296,
+          "upper": 0.009785541852743296,
+          "net_after": 2.3937784292527433
+        },
+        {
+          "signal_time": 1779069600000,
+          "estimated": -0.0049873661897510005,
+          "lower": -0.0049873661897510005,
+          "upper": -0.0049873661897510005,
+          "net_after": -1.991654347889751
+        },
+        {
+          "signal_time": 1779105600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.5988820641
+        },
+        {
+          "signal_time": 1779120000000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.653660206
+        },
+        {
+          "signal_time": 1779480900000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -1.7238184501
+        },
+        {
+          "signal_time": 1779499800000,
+          "estimated": -0.005026104505556,
+          "lower": -0.005026104505556,
+          "upper": -0.005026104505556,
+          "net_after": -1.5249226466055559
+        },
+        {
+          "signal_time": 1779818400000,
+          "estimated": -0.009903817891078501,
+          "lower": -0.014830297263679501,
+          "upper": -0.009903817891078501,
+          "net_after": -1.5102064494910785
+        },
+        {
+          "signal_time": 1779960600000,
+          "estimated": -0.0049497415517770005,
+          "lower": -0.0049497415517770005,
+          "upper": -0.0049497415517770005,
+          "net_after": -1.467033495551777
+        },
+        {
+          "signal_time": 1780247700000,
+          "estimated": -0.0100185166675385,
+          "lower": -0.0100185166675385,
+          "upper": -0.0100185166675385,
+          "net_after": 2.4257371382324613
+        },
+        {
+          "signal_time": 1780300800000,
+          "estimated": -0.004972137075,
+          "lower": -0.004972137075,
+          "upper": -0.004972137075,
+          "net_after": -1.526718472175
+        },
+        {
+          "signal_time": 1780392600000,
+          "estimated": -0.004994547870423,
+          "lower": -0.004994547870423,
+          "upper": -0.004994547870423,
+          "net_after": -1.481204138070423
+        },
+        {
+          "signal_time": 1780420500000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2111103142
+        },
+        {
+          "signal_time": 1780433100000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2280972894
+        },
+        {
+          "signal_time": 1780446600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2054120603
+        },
+        {
+          "signal_time": 1780489800000,
+          "estimated": 0.0,
+          "lower": -0.004897032361700001,
+          "upper": 0.0,
+          "net_after": -2.3279898965
+        },
+        {
+          "signal_time": 1780506900000,
+          "estimated": -0.0048447900712,
+          "lower": -0.0048447900712,
+          "upper": -0.0048447900712,
+          "net_after": -2.5446089120711997
+        },
+        {
+          "signal_time": 1780531200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.2190924304
+        },
+        {
+          "signal_time": 1780554600000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -2.6355226648
+        },
+        {
+          "signal_time": 1780575300000,
+          "estimated": -0.009769930517445001,
+          "lower": -0.009769930517445001,
+          "upper": -0.009769930517445001,
+          "net_after": -2.7643862631174447
+        },
+        {
+          "signal_time": 1780721100000,
+          "estimated": -0.024983494023517003,
+          "lower": -0.024983494023517003,
+          "upper": -0.024983494023517003,
+          "net_after": 4.586156286376483
+        },
+        {
+          "signal_time": 1781016300000,
+          "estimated": 0.0,
+          "lower": -0.004821893888982001,
+          "upper": 0.0,
+          "net_after": -1.8401301302
+        },
+        {
+          "signal_time": 1781623800000,
+          "estimated": -0.009805283900799999,
+          "lower": -0.014775986162775999,
+          "upper": -0.009805283900799999,
+          "net_after": 2.6937439542992
+        },
+        {
+          "signal_time": 1782324000000,
+          "estimated": -0.018466990306043936,
+          "lower": -0.018466990306043936,
+          "upper": -0.018466990306043936,
+          "net_after": -3.0866370704060437
+        },
+        {
+          "signal_time": 1782403200000,
+          "estimated": 0.0,
+          "lower": 0.0,
+          "upper": 0.0,
+          "net_after": -3.0448280302
+        },
+        {
+          "signal_time": 1782417600000,
+          "estimated": -5.8357763333999996e-05,
+          "lower": -5.8357763333999996e-05,
+          "upper": -5.8357763333999996e-05,
+          "net_after": -2.2415177958633343
+        },
+        {
+          "signal_time": 1782444600000,
+          "estimated": -0.008551224376205438,
+          "lower": -0.008551224376205438,
+          "upper": -0.008551224376205438,
+          "net_after": -0.001900033376205438
+        },
+        {
+          "signal_time": 1782687600000,
+          "estimated": -0.019698756761079503,
+          "lower": -0.019698756761079503,
+          "upper": -0.019698756761079503,
+          "net_after": -0.014622055061079503
+        },
+        {
+          "signal_time": 1786453200000,
+          "estimated": -0.019768439457387,
+          "lower": -0.019768439457387,
+          "upper": -0.019768439457387,
+          "net_after": -0.015005579957386998
+        },
+        {
+          "signal_time": 1786601700000,
+          "estimated": -0.011780242959162638,
+          "lower": -0.011780242959162638,
+          "upper": -0.011780242959162638,
+          "net_after": -1.8060701427591628
+        },
+        {
+          "signal_time": 1788322500000,
+          "estimated": -0.0050880685295370005,
+          "lower": -0.0050880685295370005,
+          "upper": -0.0050880685295370005,
+          "net_after": 6.2219339105704625
+        },
+        {
+          "signal_time": 1788400800000,
+          "estimated": -0.0098143409049875,
+          "lower": -0.0098143409049875,
+          "upper": -0.0098143409049875,
+          "net_after": 5.6059983226950125
+        }
+      ]
+    }
+  }
+}

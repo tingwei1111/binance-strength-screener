@@ -12,3 +12,7 @@ __pycache__/
 data/
 .venv/
 strength_analysis.json
+.pytest_cache/
+output/
+*.stale-download.txt
+docs/v32_validation/simple_panel_block.txt

@@ -7,15 +7,17 @@ from pathlib import Path
 
 from pipeline_utils import STRATEGY_VERSION
 from strategy_research import (BAR_MS, HORIZON_MS, replay, excursions, validate_path, funding_cost,
-                               independently_select, calibrate, init_db, promote, rollback, attribute_position, run)
+                               independently_select, calibrate, init_db, promote, rollback, run)
 from entry_quality import apply_promoted_policy
 from pending_execution import arm_candidates, merge_pre_breakout
 from tests.test_pre_breakout import row as pre_row
 from pre_breakout import build_watchlist
+from research_experiment import current_experiment
 
 
 class ResearchTests(unittest.TestCase):
     start=1788739200000
+    experiment=current_experiment(config_hash='fixture-config')
 
     def bars(self):
         return [{'open_time':t,'close_time':t+BAR_MS-1,'open':100.,'high':101.,'low':99.,'close':100.}
@@ -55,17 +57,6 @@ class ResearchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'FUNDING_MARK'):
             funding_cost([{'fundingTime':self.start+1000,'fundingRate':.01}],self.start,self.start+2000,1)
 
-    def test_partial_exit_funding_and_r(self):
-        position={'position_id':'p','status':'CLOSED','entry_time_utc':datetime.fromtimestamp(self.start/1000,timezone.utc).isoformat(),
-                  'entry_price':100,'initial_stop':90,'original_size_notional':1000,'size_notional':0,'exit_price':120}
-        def at(delta):return datetime.fromtimestamp((self.start+delta)/1000,timezone.utc).isoformat()
-        events=[{'event_type':'REDUCE','event_time_utc':at(BAR_MS),'size_before_notional':1000,'size_after_notional':500,'reference_price':110},
-                {'event_type':'CLOSE','event_time_utc':at(3*BAR_MS),'size_before_notional':500,'size_after_notional':0,'reference_price':120}]
-        result=attribute_position(position,events,self.bars(),[{'fundingTime':self.start+2*BAR_MS,'fundingRate':.001,'markPrice':100}],self.start+3*BAR_MS)
-        self.assertEqual(result['gross_realized_usdt'],150)
-        self.assertAlmostEqual(result['funding_usdt'],.5)
-        self.assertEqual(result['initial_risk_usdt'],100)
-
     def outcomes(self):
         rows=[]
         for day in range(92):
@@ -74,7 +65,8 @@ class ResearchTests(unittest.TestCase):
                 rows.append({'signal_id':f'{day}:{i}','symbol':'A','entry_ms':t,'exit_ms':t+3600000,
                              'score':85 if i%2 else 55,'score_version':'diagnostic-v1','strategy_version':STRATEGY_VERSION,
                              'signal_bar':f'{day}:{i}','net_r':1 if i%2 else -1,'entry_price':100,'initial_stop':90,
-                             'execution_ambiguous':False})
+                             'execution_ambiguous':False,'experiment':self.experiment,
+                             'experiment_id':self.experiment['experiment_id']})
         return rows
 
     def test_independent_portfolio_selects_later_candidate(self):
@@ -84,15 +76,16 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(independently_select(rows,70)[0]['score'],85)
 
     def test_purged_validation_and_positive_promotion(self):
-        report=calibrate(self.outcomes())
+        report=calibrate(self.outcomes(),self.experiment)
         self.assertTrue(report['promotion_allowed'])
-        self.assertFalse(calibrate(self.outcomes()[:10])['promotion_allowed'])
+        self.assertFalse(calibrate(self.outcomes()[:10],self.experiment)['promotion_allowed'])
         with tempfile.TemporaryDirectory() as folder:
             db=sqlite3.connect(':memory:');init_db(db);path=Path(folder)/'active.json'
             report['data_end_ms']=self.outcomes()[-1]['exit_ms']
             result=promote(db,report,path,datetime.now(timezone.utc))
             self.assertEqual(result['scope'],'simulation_entry_quality_only')
-            row={'execution_ready':True,'entry_quality_score':60,'status':'READY'}
+            row={'execution_ready':True,'entry_quality_score':60,'status':'READY',
+                 'experiment':self.experiment,'experiment_id':self.experiment['experiment_id']}
             apply_promoted_policy(row,path)
             self.assertFalse(row['execution_ready']); self.assertTrue(row['research_execution_eligible'])
             self.assertEqual(promote(db,report,path,datetime.now(timezone.utc))['id'],result['id'])
@@ -102,12 +95,12 @@ class ResearchTests(unittest.TestCase):
         rows=self.outcomes()
         for r in rows:
             if r['entry_ms']>=self.start+60*86400000:r['net_r']=-1
-        self.assertFalse(calibrate(rows)['promotion_allowed'])
+        self.assertFalse(calibrate(rows,self.experiment)['promotion_allowed'])
 
     def test_auto_rollback_does_not_repromote_same_version(self):
         with tempfile.TemporaryDirectory() as folder:
             db=sqlite3.connect(':memory:');init_db(db);path=Path(folder)/'active.json'
-            report=calibrate(self.outcomes());report['data_end_ms']=self.outcomes()[-1]['exit_ms']
+            report=calibrate(self.outcomes(),self.experiment);report['data_end_ms']=self.outcomes()[-1]['exit_ms']
             activated=datetime.fromtimestamp((self.start-1)/1000,timezone.utc)
             policy=promote(db,report,path,activated)
             bad=[dict(r,net_r=-1) for r in self.outcomes()]

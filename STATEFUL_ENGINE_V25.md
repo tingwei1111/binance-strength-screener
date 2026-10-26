@@ -6,7 +6,7 @@
 
 本機 launchd → 常駐 APScheduler → 4H 掃描 → 計畫及 WATCH →
 15m 重評 → 區間／延伸／到期／確認／保證金檢查 →
-組合剩餘額度 → 模擬成交回報 → Telegram 更新及不可變事件。
+Telegram 報告及不可變觀察事件。
 
 4H：台北時間 00、04、08、12、16、20 點後 5 秒。
 15m：每小時 00、15、30、45 分後 20 秒。掃描完成亦立即重評一次；
@@ -27,7 +27,6 @@ API 處理時間與報告完成時間另計。舊 Codex `top-50` 執行型排程
 | signal_lifecycle.sqlite3 | lifecycle_signals、不可變 lifecycle_events、不可變 entry_observations |
 | entry_research_report.json | 唯一訊號數、拒絕原因、狀態數、影子進場分數 |
 | scheduler_status.json | PID、時區、每 30 秒更新的時間、下次任務時間 |
-| telegram_entry_delivery_state.json | 15m 通知的獨立去重與重試紀錄 |
 
 不更改既有歷史檔案。舊候選缺少市場狀態時只觀察，等待新 4H 計畫才允許進場。
 正式策略版本由 2.4.0 升為 2.5.0；新舊策略績效仍分開計算。
@@ -41,10 +40,9 @@ API 處理時間與報告完成時間另計。舊 Codex `top-50` 執行型排程
 - 每次依固定原始名目上限重新計算數量，包含費用、停損滑價和清算距離。
 - Risk-on 與 Caution 可進入重評；Caution 沿用有效損失預算減半。
   Crash 或未知 regime 禁止新增。此版本 regime 來源仍是最近 4H 掃描。
-- 新進前檢查總名目、單幣、群組及 BTC beta 額度；最多 3 檔在倉，容量不足等待。
-  既有多於 3 檔時不強制平倉。15m 不使用舊 4H 報價重算退出。
-- READY 只表示通過進場條件。只有模擬 PositionManager 的对应成交回報
-  才設為 ENTERED；每個 signal 對應自己的 entry_run_id。
+- 新進前檢查總名目、單幣、群組及 BTC beta 額度；研究候選最多同時保留 3 檔，容量不足等待。
+  15m 不使用舊 4H 報價重算退出。
+- READY 只表示通過進場條件；系統不建立模擬成交或持倉，訊號只保留供研究與人工判讀。
 
 ## Entry Quality 與研究邊界
 
@@ -52,9 +50,9 @@ API 處理時間與報告完成時間另計。舊 Codex `top-50` 執行型排程
 它不更改 strength_score，不作勝率、正期望值或已驗證因子解讀。
 Entry Plan 內 2R 目標是示例；不是經阻力位估算的真實出場指令。
 
-P2 尚未完成：完整持倉路徑的 MFE/MAE/R 歸因、影子策略的獨立成交回測、
-walk-forward 驗證及 Promote 審核。現有 PositionManager 仍管理 4H 模擬退出，
-既有 CVD 研究照常；自動進場研究報告只彙整觀察，promotion_allowed 固定 false。
+P2 尚未完成：完整的 MFE/MAE/R 研究歸因、影子策略的獨立回測、
+walk-forward 驗證及 Promote 審核。既有 CVD 研究照常；進場研究報告只彙整觀察，
+promotion_allowed 固定 false。
 潛伏清單尚未接入同一 pending 成交管道。
 
 ## 驗證與維運

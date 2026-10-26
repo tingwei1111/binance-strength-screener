@@ -1,4 +1,4 @@
-"""Versioned forward replay, cost attribution and out-of-time calibration.
+"""Versioned forward replay and out-of-time calibration.
 
 All trades are research simulations. Quotes are recorded observations; prices
 are never substituted with idealised next-bar opens. OHLC uncertainty is kept
@@ -20,6 +20,8 @@ from typing import Any, Iterable, Mapping
 from derivatives_enrichment import fetch_funding_history
 from pipeline_utils import atomic_write_json, canonical_sha256, exclusive_lock, parse_utc, STRATEGY_VERSION
 from research_store import fetch_futures_klines
+from research_experiment import (attach_experiment, bind_legacy_outcome, current_experiment,
+    select_experiment, same_experiment, validated_experiment)
 
 MODEL_VERSION = 'forward-replay-2'
 BAR_MS = 300000
@@ -39,8 +41,6 @@ def init_db(db: sqlite3.Connection) -> None:
       CREATE TABLE IF NOT EXISTS replay_outcomes(
         id TEXT PRIMARY KEY, model_version TEXT NOT NULL, signal_id TEXT NOT NULL,
         entry_ms INTEGER NOT NULL, exit_ms INTEGER NOT NULL, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS position_attributions(
-        id TEXT PRIMARY KEY, position_id TEXT NOT NULL, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS research_inputs(
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS research_work_queue(
@@ -48,7 +48,7 @@ def init_db(db: sqlite3.Connection) -> None:
       CREATE TABLE IF NOT EXISTS promotion_events(
         id TEXT PRIMARY KEY, at TEXT NOT NULL, payload TEXT NOT NULL);
     ''')
-    for table in ('replay_outcomes', 'position_attributions', 'research_inputs', 'promotion_events'):
+    for table in ('replay_outcomes', 'research_inputs', 'promotion_events'):
         db.executescript(f'''
           CREATE TRIGGER IF NOT EXISTS {table}_no_update BEFORE UPDATE ON {table}
             BEGIN SELECT RAISE(ABORT, 'immutable research'); END;
@@ -145,6 +145,10 @@ def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dic
               'setup_category': row.get('setup_category') or row.get('trade_setup') or 'unknown',
               'population': 'captured executable observations; hypothetical exit policy'}
     result.update(excursions(bars, entry_ms, exit_ms, entry, exit_price, risk))
+    source = attach_experiment(row, 'timing' if row.get('signal_origin') == 'waiting_comparison' else 'quality')
+    if source.get('experiment_id'):
+        result.update(experiment=source['experiment'], experiment_id=source['experiment_id'],
+                      experiment_provenance='captured_observation_and_replay_contract')
     return result
 
 
@@ -177,6 +181,7 @@ def independently_select(outcomes: list[dict[str, Any]], minimum_score: float) -
 
 
 def statistics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    from research_evidence import wilson_interval
     ambiguous = sum(bool(row.get('execution_ambiguous')) for row in rows)
     # Replay capacity is computed before excluding uncertain labels. Never
     # use a future OHLC ambiguity flag to free a portfolio slot retroactively.
@@ -201,6 +206,8 @@ def statistics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         daily[day] = equity
     return {'n': n, 'ambiguous_labels_excluded': ambiguous, 'independent_signal_bars': len(clusters),
             'win_rate': wins/n if n else None, 'expected_net_r': mean(values) if n else None,
+            'win_rate_wilson_95':wilson_interval(wins,n),
+            'win_rate_interval_scope':'descriptive binomial interval; correlated signals require separate cluster gates',
             'cluster_mean_net_r_lower_95': lower, 'net_pnl_usdt': pnl,
             'closed_equity_max_drawdown_usdt': drawdown,
             'daily_closed_equity': [{'date_utc': day, 'equity_usdt': value} for day, value in daily.items()],
@@ -210,14 +217,19 @@ def statistics(rows: list[dict[str, Any]]) -> dict[str, Any]:
             'span_days': (max(r['entry_ms'] for r in rows)-min(r['entry_ms'] for r in rows))/86400000 if rows else 0}
 
 
-def calibrate(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
+def calibrate(outcomes: list[dict[str, Any]], experiment: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Chronological development/validation/holdout with a 24h purge on boundaries."""
-    clean = [r for r in outcomes if r.get('score_version') == 'diagnostic-v1'
+    experiment = validated_experiment(experiment)
+    selected, isolation = select_experiment(outcomes, experiment, 'quality')
+    clean = [r for r in selected if r.get('score_version') == 'diagnostic-v1'
              and r.get('strategy_version') == STRATEGY_VERSION]
+    identity = {'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
+                'experiment_isolation':isolation}
     times = sorted(set(r['entry_ms'] for r in clean))
     if len(times) < 3:
         return {'status':'collecting', 'promotion_allowed':False, 'reason':'INSUFFICIENT_OBSERVATIONS',
-                'calibration':[], 'variants':{}, 'model_version':MODEL_VERSION}
+                'calibration':[], 'variants':{}, 'model_version':MODEL_VERSION,
+                'current_version_sample_summary':statistics(independently_select(clean,0)), **identity}
     # Fixed chronological windows prevent repeatedly moving the test boundary
     # until a favourable result appears. First 30d develop, next 30d validate,
     # following 30d holdout; only completed trades inside each window qualify.
@@ -256,35 +268,46 @@ def calibrate(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
         selected=[r for r in holdout if low <= float(r['score']) < high or high==100 and float(r['score'])==100]
         stats=statistics(selected)
         bins.append(dict(score_low=low,score_high=high,**stats,
-                         calibrated=stats['n']>=100 and stats['independent_signal_bars']>=30))
+                         trades_remaining=max(0,100-stats['n']),
+                         independent_bars_remaining=max(0,30-stats['independent_signal_bars']),
+                         calibrated=stats['n']>=100 and stats['independent_signal_bars']>=30
+                         and stats['span_days']>=25 and stats['ambiguous_labels_excluded']==0))
     return {'status':'validated' if eligible else 'collecting', 'promotion_allowed':eligible,
             'chosen_variant':chosen, 'minimum_score':VARIANTS[chosen], 'failures':failures,
             'validation_start_ms':split1, 'holdout_start_ms':split2, 'variants':variants,
             'calibration':bins, 'model_version':MODEL_VERSION,
             'holdout_end_ms':holdout_end,
             'method':'fixed 30d development / 30d validation / 30d holdout, purged by exit time; candidate chosen on validation',
-            'population':'historically observed simulated entries, not exchange-account fills'}
+            'population':'historically observed simulated entries, not exchange-account fills', **identity}
 
 
 def promote(db: sqlite3.Connection, report: Mapping[str, Any], output: Path, now: datetime) -> dict[str, Any]:
     """Only allowlisted score gates may be promoted to the simulation engine."""
     current = json.loads(output.read_text()) if output.exists() else {}
+    experiment = validated_experiment(report.get('experiment'))
+    if not experiment or report.get('experiment_id') != experiment['experiment_id']:
+        return {'status':'baseline','minimum_score':0,'strategy_version':STRATEGY_VERSION,
+                'scope':'simulation_entry_quality_only','reason':'EXPERIMENT_IDENTITY_UNVERIFIED'}
+    if current and not same_experiment(current, report):
+        current = {}  # Previous experiments cannot supply this experiment's gate.
     if not report.get('promotion_allowed'):
         if not current:
             current={'status':'baseline', 'minimum_score':0, 'strategy_version':STRATEGY_VERSION,
-                     'scope':'simulation_entry_quality_only'}
+                     'scope':'simulation_entry_quality_only','experiment':experiment,
+                     'experiment_id':experiment['experiment_id']}
             atomic_write_json(output,current)
         return current
     threshold = int(report['minimum_score'])
     if threshold not in (70,80):
         raise ValueError('promotion outside score-gate allowlist')
     # Frozen holdout after promotion: later runs cannot repeatedly tune on it.
-    if current.get('status') in {'active','rolled_back'} and current.get('strategy_version') == STRATEGY_VERSION:
+    if current.get('status') in {'active','rolled_back'} and same_experiment(current, report):
         return current
     event = {'status':'active','strategy_version':STRATEGY_VERSION,'model_version':MODEL_VERSION,
              'minimum_score':threshold,'variant':report['chosen_variant'],'activated_at':now.isoformat(),
              'holdout_end_ms':report['data_end_ms'],'evaluation_digest':canonical_sha256(report),
-             'scope':'simulation_entry_quality_only','previous':current}
+             'scope':'simulation_entry_quality_only','previous':current,
+             'experiment':experiment,'experiment_id':experiment['experiment_id']}
     event['id']=canonical_sha256(event)
     with db:
         db.execute('INSERT OR IGNORE INTO promotion_events VALUES(?,?,?)',(event['id'],now.isoformat(),json.dumps(event)))
@@ -298,7 +321,7 @@ def rollback(db:sqlite3.Connection, policy:dict[str,Any], outcomes:list[dict[str
         return policy
     activated=timestamp(policy['activated_at'])
     trades=independently_select([r for r in outcomes if r['entry_ms']>activated and
-                                r['strategy_version']==policy['strategy_version']],policy['minimum_score'])
+                                same_experiment(r,policy)],policy['minimum_score'])
     # Ambiguity is known only after execution. Never use it to free a portfolio
     # slot retrospectively; uncertain labels also cannot justify an auto rollback.
     if any(r['execution_ambiguous'] for r in trades):
@@ -334,98 +357,6 @@ def eligible_observations(db: sqlite3.Connection) -> list[dict[str, Any]]:
     return result
 
 
-def attribute_position(position: Mapping[str, Any], events: list[dict[str, Any]],
-                       bars: list[dict[str, Any]], funding: list[dict[str, Any]], end_ms:int) -> dict[str, Any]:
-    entry=float(position['entry_price']); stop=float(position['initial_stop']); risk=entry-stop
-    start=timestamp(str(position['entry_time_utc']))
-    exits=sorted([e for e in events if e['event_type'] in {'REDUCE','CLOSE'}],key=lambda e:e['event_time_utc'])
-    original=float(position['original_size_notional'])/entry
-    gross,exit_fees,slippage=0.,0.,0.
-    for event in exits:
-        qty=(float(event['size_before_notional'])-float(event['size_after_notional']))/entry
-        price=float(event['reference_price'])
-        details = event.get('details') or json.loads(event.get('details_json') or '{}')
-        gross+=qty*(price-entry); exit_fees+=qty*price*FEE_RATE
-        if not details.get('exit_slippage_included'):
-            slippage+=qty*price*EXIT_SLIPPAGE
-    funding_usdt=0.
-    for payment in funding:
-        t=int(payment['fundingTime'])
-        qty=original-sum((float(e['size_before_notional'])-float(e['size_after_notional']))/entry
-                         for e in exits if timestamp(e['event_time_utc'])<t)
-        funding_usdt+=funding_cost([payment],start,end_ms,max(0,qty))
-    fees=original*entry*FEE_RATE+exit_fees
-    net=gross-fees-slippage-funding_usdt
-    last=float(position.get('exit_price') or position.get('last_price') or entry)
-    result={'position_id':position['position_id'],'status':position['status'], 'entry_ms':start,'exit_ms':end_ms,
-            'gross_realized_usdt':gross,'fees_usdt':fees,'exit_slippage_usdt':slippage,'funding_usdt':funding_usdt,
-            'net_realized_usdt':net,'initial_risk_usdt':original*risk,'net_realized_r':net/(original*risk),
-            'unrealized_usdt':float(position['size_notional'])/entry*(last-entry),
-            'exit_reason':position.get('exit_reason'),'model_version':MODEL_VERSION,
-            'population':'recorded simulation; 5bps fees; actual depth exits include impact, legacy exits add 15bps'}
-    result.update(excursions(bars,start,end_ms,entry,last,risk))
-    return result
-
-
-def position_snapshots(database: Path) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """Read all positions and their events in one consistent, short transaction."""
-    if not database.exists():
-        return []
-    with closing(sqlite3.connect(database, timeout=30)) as source, source:
-        source.row_factory = sqlite3.Row
-        source.execute('BEGIN')
-        if not source.execute("SELECT 1 FROM sqlite_master WHERE name='positions'").fetchone():
-            return []
-        positions = [dict(row) for row in source.execute(
-            'SELECT * FROM positions ORDER BY entry_time_utc, position_id')]
-        events: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        # Preserve insertion order used by the existing content fingerprints.
-        for event in source.execute('SELECT * FROM position_events ORDER BY rowid'):
-            events[event['position_id']].append(dict(event))
-    return [(position, events[position['position_id']]) for position in positions]
-
-
-def observed_calibration(attributions: list[dict[str, Any]],
-                         positions: Mapping[str, Mapping[str, Any]],
-                         rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Match each current position result to its actual entry observation once."""
-    lookup = {}
-    for row in rows:
-        if ((row.get('lifecycle') or {}).get('strategy_version') == STRATEGY_VERSION
-                and row.get('entry_quality_version') == 'diagnostic-v1'):
-            lookup[('pending:' + str(row.get('plan_id') or row['candidate_id']),
-                    timestamp(row.get('fill_at') or row['quote_observed_utc']))] = row
-    matched = []
-    for attribution in attributions:
-        position = positions[attribution['position_id']]
-        observation = lookup.get((position['entry_run_id'], timestamp(position['entry_time_utc'])))
-        if (attribution['status'] == 'CLOSED' and attribution.get('model_version') == MODEL_VERSION
-                and observation and observation.get('signal_bar_close_utc')):
-            score = float(observation['entry_quality_score'])
-            net_r = float(attribution['net_realized_r'])
-            if math.isfinite(score) and 0 <= score <= 100 and math.isfinite(net_r):
-                matched.append((score, net_r, observation['signal_bar_close_utc']))
-    bins = []
-    for low, high in ((0, 50), (50, 60), (60, 70), (70, 80), (80, 90), (90, 101)):
-        bucket = [row for row in matched if low <= row[0] < high]
-        values = [row[1] for row in bucket]
-        grouped: dict[str, list[float]] = defaultdict(list)
-        for _, net_r, signal_bar in bucket:
-            grouped[signal_bar].append(net_r)
-        clusters = [mean(values) for values in grouped.values()]
-        ci_half = 1.96 * stdev(clusters) / math.sqrt(len(clusters)) if len(clusters) > 1 else None
-        bins.append({
-            'score_low': low, 'score_high': min(high, 100), 'n': len(values),
-            'independent_signal_bars': len(clusters),
-            'win_rate': sum(value > 0 for value in values) / len(values) if values else None,
-            'expected_net_r': mean(values) if values else None,
-            'cluster_mean_net_r_95': [mean(clusters) - ci_half, mean(clusters) + ci_half]
-                if ci_half is not None else None,
-            'calibrated': len(values) >= 100 and len(clusters) >= 30,
-        })
-    return bins
-
-
 def run(directory: Path, *, fetch_market: bool = True,
         now: datetime | None = None) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
@@ -444,6 +375,23 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
     attempted = 0
     completed = 0
     cache = {}
+    experiment = current_experiment(directory, 'quality')
+    all_rows = rows
+    rows, isolation = select_experiment(rows, experiment, 'quality')
+    source_by_legacy_id = {}
+    for row in rows:
+        if row.get('observation_phase') != 'allocation':
+            source_by_legacy_id.setdefault(canonical_sha256([MODEL_VERSION, row['candidate_id'],
+                timestamp(row['quote_observed_utc'])]), row)
+    stored = []
+    completed_ids = set()
+    for key, payload in db.execute('SELECT id,payload FROM replay_outcomes WHERE model_version=?',(MODEL_VERSION,)):
+        result = json.loads(payload)
+        if key in source_by_legacy_id:
+            result = bind_legacy_outcome(result, source_by_legacy_id[key])
+        if experiment and same_experiment(result, {'experiment':experiment,'experiment_id':experiment['experiment_id']}):
+            stored.append(result)
+            completed_ids.add((result['signal_id'],result['entry_ms']))
 
     def market(symbol: str, start: int, end: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         key = (symbol, start, end)
@@ -461,32 +409,16 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             cache[key]=(bars,funding,digest)
         bars,funding,_=cache[key]
         return bars,funding
-    # Cached results are collected across the complete position history. Only
-    # missing current fingerprints enter the bounded market work queue.
+    # Only missing current fingerprints enter the bounded market work queue.
     jobs = {}
-    attributions = []
-    positions = {}
-    for position, events in position_snapshots(directory / 'binance_research.sqlite3'):
-        positions[position['position_id']] = position
-        identity = canonical_sha256([MODEL_VERSION, position, events])
-        existing = db.execute('SELECT payload FROM position_attributions WHERE id=?', (identity,)).fetchone()
-        if existing:
-            attributions.append(json.loads(existing[0]))
-            continue
-        start = timestamp(position['entry_time_utc'])
-        end = timestamp(position.get('closed_time_utc') or position['updated_utc'])
-        fetch_end = math.ceil(end / BAR_MS) * BAR_MS
-        if end <= start or fetch_end > now_ms:
-            failures['POSITION_PATH_PENDING'] += 1
-            continue
-        jobs[identity] = {'kind': 'position', 'start': start, 'end': fetch_end,
-                          'exit': end, 'row': position, 'events': events}
     for row in rows:
         if row.get('observation_phase') == 'allocation':
             continue  # Calibration can use the receipt; replay uses the pre-allocation observation.
         start = timestamp(row['quote_observed_utc'])
         end = math.ceil((start + HORIZON_MS) / BAR_MS) * BAR_MS
-        identity = canonical_sha256([MODEL_VERSION, row['candidate_id'], start])
+        identity = canonical_sha256([MODEL_VERSION, row['experiment_id'], row['candidate_id'], start])
+        if ((row.get('lifecycle') or {}).get('signal_id',row['candidate_id']),start) in completed_ids:
+            continue
         if db.execute('SELECT 1 FROM replay_outcomes WHERE id=?', (identity,)).fetchone():
             continue
         if end > now_ms:
@@ -500,14 +432,13 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
                                             jobs[key]['start'], jobs[key]['kind'], key))
     for identity in ordered:
         job = jobs[identity]
-        is_position = job['kind'] == 'position'
         if not fetch_market or attempted >= MAX_FETCH_ITEMS:
-            failures['POSITION_FETCH_DEFERRED' if is_position else 'FETCH_DEFERRED'] += 1
+            failures['FETCH_DEFERRED'] += 1
             continue
         attempted += 1
         sequence += 1
         # Persist before I/O so a failing or interrupted item yields to other
-        # work next round. Replay and position work share this fair queue.
+        # work next round.
         with db:
             db.execute('INSERT INTO research_work_queue VALUES(?,?) '
                        'ON CONFLICT(id) DO UPDATE SET last_attempt=excluded.last_attempt',
@@ -515,50 +446,60 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
         row = job['row']
         try:
             bars, funding = market(row['symbol'], job['start'], job['end'])
-            if is_position:
-                result = attribute_position(row, job['events'], bars, funding, job['exit'])
-            else:
-                result = replay(row, bars, funding, now_ms)
+            result = replay(row, bars, funding, now_ms)
             result['input_digest'] = cache[(row['symbol'], job['start'], job['end'])][2]
             with db:
-                if is_position:
-                    db.execute('INSERT OR IGNORE INTO position_attributions VALUES(?,?,?)',
-                               (identity, row['position_id'], json.dumps(result)))
-                else:
-                    db.execute('INSERT OR IGNORE INTO replay_outcomes VALUES(?,?,?,?,?,?)',
-                               (identity, MODEL_VERSION, result['signal_id'], job['start'],
-                                result['exit_ms'], json.dumps(result)))
+                db.execute('INSERT OR IGNORE INTO replay_outcomes VALUES(?,?,?,?,?,?)',
+                           (identity, MODEL_VERSION, result['signal_id'], job['start'],
+                            result['exit_ms'], json.dumps(result)))
                 db.execute('DELETE FROM research_work_queue WHERE id=?', (identity,))
             completed += 1
-            if is_position:
-                attributions.append(result)
+            stored.append(result)
         except Exception as exc:
-            prefix = 'POSITION:' if is_position else ''
-            failures[prefix + type(exc).__name__ + ':' + str(exc)[:160]] += 1
-    attributions.sort(key=lambda row: (row['entry_ms'], row['position_id']))
-    outcomes=[json.loads(r[0]) for r in db.execute('SELECT payload FROM replay_outcomes WHERE model_version=?',(MODEL_VERSION,))]
-    report=calibrate(outcomes)
-    if any(key!='HORIZON_PENDING' and not key.startswith('POSITION') for key in failures):
+            failures[type(exc).__name__ + ':' + str(exc)[:160]] += 1
+    outcomes=stored
+    report=calibrate(outcomes, experiment)
+    report['observation_isolation']=isolation
+    report['all_history_observations']=len(all_rows)
+    if any(key != 'HORIZON_PENDING' for key in failures):
         report['promotion_allowed']=False
         report['status']='incomplete_data'
     report.update(generated_at=now.isoformat(),data_end_ms=max((r['exit_ms'] for r in outcomes),default=0),
                   strategy_version=STRATEGY_VERSION,failures_or_pending=dict(failures),observations=len(rows),
-                  completed_outcomes=len(outcomes),position_attributions=attributions,
-                  position_count=len(positions), market_items_attempted=attempted,
+                  completed_outcomes=len(outcomes), market_items_attempted=attempted,
                   market_items_limit=MAX_FETCH_ITEMS, pending_work_items=len(jobs) - completed)
     for variant,threshold in VARIANTS.items():
         trades=independently_select([r for r in outcomes if r['strategy_version']==STRATEGY_VERSION],threshold)
         atomic_write_json(directory/f'shadow_{variant}.json',{'model_version':MODEL_VERSION,'threshold':threshold,
+                          'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
                           'initial_cash_usdt':10000,'risk_per_trade_usdt':50,'max_positions':3,
                           'summary':statistics(trades),'trades':trades})
+    # A completed label is distinct from a current-version sample. Do not mix
+    # legacy strategy outcomes into evidence for a freshly versioned policy.
+    report['current_version_completed_outcomes']=sum(r.get('strategy_version')==STRATEGY_VERSION for r in outcomes)
+    current_rows=[r for r in rows if (r.get('lifecycle') or {}).get('strategy_version')==STRATEGY_VERSION
+                  and r.get('observation_phase')!='allocation']
+    report['current_version_observations']=len({(r['candidate_id'],timestamp(r['quote_observed_utc'])) for r in current_rows})
+    from research_evidence import evidence
+    nav_path=directory/'research_nav_quality_report.json'
+    try:
+        nav=json.loads(nav_path.read_text()) if nav_path.exists() else {}
+    except (OSError,ValueError):
+        nav={}
+    report['evidence']=evidence(report,nav,now)
+    if not report['evidence']['promotion_ready']:
+        report['promotion_allowed']=False
+        if report.get('status')=='validated':
+            report['status']='awaiting_nav_evidence'
+    atomic_write_json(directory/'research_evidence_report.json',dict(report['evidence'],generated_at=now.isoformat(),strategy_version=STRATEGY_VERSION))
     report['active_policy']=promote(db,report,directory/'active_entry_policy.json',now)
     report['active_policy']=rollback(db,report['active_policy'],outcomes,directory/'active_entry_policy.json',now)
-    actual_bins = observed_calibration(attributions, positions, rows)
     atomic_write_json(directory/'entry_quality_calibration.json',{
-        'population':'observed closed simulation positions; not real-money account fills',
-        'matching_rule':'current position fingerprint and exact entry quote time; diagnostic-v1 only',
+        'population':'hypothetical research replay outcomes; not account fills or positions',
+        'matching_rule':'versioned signal observation with fixed 2R target and 24h replay',
         'generated_at':now.isoformat(),'strategy_version':STRATEGY_VERSION,
-        'bins':actual_bins,'shadow_holdout_bins':report.get('calibration',[])})
+        'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
+        'bins':report.get('calibration',[]),'shadow_holdout_bins':report.get('calibration',[])})
     atomic_write_json(directory/'strategy_research_report.json',report)
     return report
 
