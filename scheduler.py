@@ -335,6 +335,11 @@ def recover_notifications() -> None:
 def main() -> int:
     from strategy_core import validate_runtime
     implementation = validate_runtime()
+    from pipeline_utils import STRATEGY_VERSION, project_code_version
+    from strategy_policy import exit_policy_for_version
+    runtime_strategy = {'strategy_version': STRATEGY_VERSION,
+                        'code_version': project_code_version(),
+                        'exit_policy': exit_policy_for_version(STRATEGY_VERSION)}
     # Keep the slot helper importable for tests and diagnostics even when the
     # optional runtime dependency is not installed on the development Mac.
     from apscheduler.schedulers.blocking import BlockingScheduler
@@ -377,6 +382,7 @@ def main() -> int:
         atomic_write_json(PROJECT_DIR / 'data' / 'scheduler_status.json', {
             'status': 'running', 'pid': os.getpid(), 'timezone': timezone_name,
             'strategy_core': implementation,
+            'runtime_strategy': runtime_strategy,
             'observed_at': now.isoformat(),
             'scan_completion_scope': 'data_committed; delivery and research have separate queues',
             'notification_health': update_notification_health(PROJECT_DIR / 'data', now),

@@ -43,6 +43,11 @@ def _entry_screening_status(row, *, same_run, now):
     status, entry_status = row.get('status'), row.get('entry_status')
     if not same_run:
         return 'blocked', 'SOURCE_MISMATCH', '監控資料與本輪 4 小時篩選不一致'
+    try:
+        from strategy_policy import validate_plan_policy
+        validate_plan_policy(row)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 'blocked', 'STRATEGY_POLICY_MISMATCH', '計畫版本、期限或風險政策不一致，等待重新建立計畫'
     if status == 'ENTERED' or state.get('entry_state') == 'ENTERED':
         return 'blocked', 'ALREADY_CONFIRMED', '已確認過本輪訊號，等待新的研究觀察'
     if status in {'EXPIRED', 'REJECTED'} or state.get('signal_state') in {'EXPIRED', 'INVALIDATED', 'CLOSED'}:
@@ -120,12 +125,27 @@ def build_entry_screening(metadata, pending, *, observed_at=None, early_warning=
                 and metadata.get('execution_id') == pending.get('execution_id')
                 and bool(metadata.get('signal_bar_close_utc'))
                 and metadata.get('signal_bar_close_utc') == pending.get('signal_bar_close_utc'))
+    metadata_version = (metadata.get('versions') or metadata.get('strategy_versions') or {}).get('strategy_version')
+    pending_version = (pending.get('strategy_versions') or {}).get('strategy_version')
+    if metadata_version and pending_version and metadata_version != pending_version:
+        same_run = False
     entries = []
     for row in pending.get('candidates', []):
         matches = same_run and row.get('signal_bar_close_utc') == pending.get('signal_bar_close_utc')
-        category, reason_code, reason = _entry_screening_status(row, same_run=matches, now=now)
+        try:
+            from strategy_policy import validate_plan_policy
+            validate_plan_policy(row, expected_strategy_version=pending_version or metadata_version)
+            category, reason_code, reason = _entry_screening_status(row, same_run=matches, now=now)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            category, reason_code, reason = ('blocked', 'STRATEGY_POLICY_MISMATCH',
+                                            '計畫版本、期限或風險政策不一致，等待重新建立計畫')
         state = row.get('lifecycle') or {}
         entries.append({
+            'strategy_version': (row.get('lifecycle') or {}).get('strategy_version') or row.get('strategy_version'),
+            'exit_policy': row.get('exit_policy'),
+            'trade_exit_plan': row.get('trade_exit_plan'),
+            'simulated_entry_price': row.get('simulated_entry_price'),
+            'quote_observed_utc': row.get('quote_observed_utc'),
             'symbol': row.get('symbol'), 'strength_rank': row.get('strength_rank'),
             'status': category, 'label': ENTRY_SCREENING_LABELS[category],
             'reason_code': reason_code, 'reason': reason,

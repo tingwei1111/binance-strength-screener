@@ -114,7 +114,9 @@ def assess_entry(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
     score += 20 * max(0.0, 1 - (age if age is not None else 240) / 240)
     stop = number('initial_stop')
     risk = fill - stop
-    target = fill + 2 * risk if fill > stop > 0 else None
+    from strategy_policy import target_r_for
+    target_r = target_r_for(row)
+    target = fill + target_r * risk if fill > stop > 0 else None
     costs = fill * (10 + max(15, number('exit_slippage_bps'))) / 10000
     return {
         'entry_quality_score': round(score, 2), 'entry_quality_version': 'diagnostic-v1',
@@ -122,9 +124,11 @@ def assess_entry(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
         'signal_age_minutes': round(age, 2) if age is not None else None,
         'why_not': list(dict.fromkeys(reasons)),
         'entry_plan': {'zone_low': low, 'zone_high': high, 'stop': stop,
-                       'estimated_fill': fill or None, 'illustrative_2r_target': target,
+                       'estimated_fill': fill or None,
+                       'target_r': target_r, 'illustrative_target': target,
+                       'illustrative_2r_target': target if target_r == 2 else None,
                        'estimated_cost_per_unit': costs,
-                       'net_rr_at_illustrative_target': (2 * risk - costs) / (risk + costs) if target else None,
+                       'net_rr_at_illustrative_target': (target_r * risk - costs) / (risk + costs) if target else None,
                        'expires_at': row.get('expires_utc'), 'fill_probability': None,
                        'expected_net_return': None},
     }

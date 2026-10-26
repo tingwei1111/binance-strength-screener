@@ -24,6 +24,7 @@ from pending_execution import PENDING_STATE_FILE, arm_candidates
 from pre_breakout import build_watchlist, write_outputs as write_pre_breakout_outputs
 from pipeline_utils import parse_utc, version_metadata
 from rank_binance_strength import finite_number, write_outputs
+from strategy_policy import CURRENT_STRATEGY_VERSION, exit_policy_for_version
 
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -621,6 +622,7 @@ def finalize_quality_picks(
         "liquidation_model": "conservative isolated-long approximation; replace with signed Binance leverageBracket before live execution",
     }
     metadata["portfolio_risk"] = portfolio_summary
+    metadata["exit_policy"] = exit_policy_for_version(CURRENT_STRATEGY_VERSION)
     metadata["schedule"] = schedule_observation(
         pipeline_started_utc,
         expected_local_time,
@@ -632,7 +634,9 @@ def finalize_quality_picks(
             "ranking_strategy_config_hash": prior_versions.get(
                 "strategy_config_hash"
             ),
-            "entry_timing_policy": "timing-v3: fixed zones and stop; closed confirmation held under level/freshness checks for <60m; one reapproved PULLBACK rollover, maximum original signal+8h",
+            "entry_timing_policy": "timing-v3: fixed zones and stop; closed confirmation held under level/freshness checks for <60m; no rollover; expiry at original signal+4h",
+            "exit_policy": metadata["exit_policy"],
+            "pending_risk_budget_cap_usdt": 50.0,
             "liquidity_ranking_policy": "full-universe primary; liquid-universe robust ranking comparison only",
             "risk_plan": metadata["risk_plan"],
             "portfolio_risk_limits": {
@@ -715,6 +719,34 @@ def load_rollover_source(pending_path: Path | None, commit_path: Path | None) ->
         return None, "PREVIOUS_PUBLICATION_UNAVAILABLE"
 
 
+def apply_pending_rollover_policy(pending: dict[str, Any], *, rows: list[dict[str, Any]],
+                                  previous_pending: Path | None, previous_commit: Path | None,
+                                  now: datetime | None = None) -> dict[str, Any]:
+    """Keep legacy rollover available while new publications keep their original TTL."""
+    expected_strategy_version = (pending.get('strategy_versions') or {}).get('strategy_version')
+    from strategy_policy import validate_plan_policy
+    for candidate in pending.get('candidates', []):
+        validate_plan_policy(candidate, expected_strategy_version=expected_strategy_version)
+    policy = exit_policy_for_version(expected_strategy_version)
+    if policy is not None:
+        pending['rollover_source_status'] = 'disabled_by_strategy_policy'
+        pending['rollover_diagnostics'] = {
+            'status': 'disabled_by_strategy_policy', 'carried_count': 0,
+        }
+        return pending
+    from plan_rollover import roll_forward_pending
+    previous, source_status = load_rollover_source(previous_pending, previous_commit)
+    if previous is not None:
+        pending = roll_forward_pending(previous, pending, rows=rows,
+                                       now=now or datetime.now(timezone.utc))
+        from pending_execution import size_rollover_reference
+        for candidate in pending['candidates']:
+            if candidate.get('rollover'):
+                size_rollover_reference(candidate)
+    pending['rollover_source_status'] = source_status
+    return pending
+
+
 def main() -> int:
     args = parse_args()
     if (
@@ -762,16 +794,9 @@ def main() -> int:
     _, watchlist = build_watchlist({"metadata": metadata, "ranking": rows})
     from pending_execution import merge_pre_breakout
     pending = merge_pre_breakout(metadata, rows, watchlist, pending)
-    from plan_rollover import roll_forward_pending
-    previous, source_status = load_rollover_source(args.previous_pending, args.previous_commit)
-    if previous is not None:
-        pending = roll_forward_pending(previous, pending, rows=rows,
-                                       now=datetime.now(timezone.utc))
-        from pending_execution import size_rollover_reference
-        for candidate in pending['candidates']:
-            if candidate.get('rollover'):
-                size_rollover_reference(candidate)
-    pending['rollover_source_status'] = source_status
+    pending = apply_pending_rollover_policy(
+        pending, rows=rows, previous_pending=args.previous_pending, previous_commit=args.previous_commit)
+    source_status = pending['rollover_source_status']
     from liquidity_ranking import compare_liquidity_ranking
     comparison = compare_liquidity_ranking(rows)
     metadata['liquidity_ranking_comparison'] = comparison['metadata']

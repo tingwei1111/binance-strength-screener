@@ -23,6 +23,7 @@ from pipeline_utils import (STRATEGY_VERSION, atomic_write_json, canonical_sha25
                             exclusive_lock, parse_utc, PipelineBusyError)
 from strategy_research import (BAR_MS, HORIZON_MS, FEE_RATE, EXIT_SLIPPAGE,
                                VARIANTS, eligible_observations, validate_path, funding_cost)
+from research_experiment import current_experiment, replay_contract, same_experiment
 import research_nav_cache as market_cache
 
 NAV_VERSION = 'mark-nav-1'
@@ -101,6 +102,7 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
         end = math.ceil((start+HORIZON_MS)/BAR_MS)*BAR_MS
         needed = min(as_of_ms,end)
         try:
+            exit_contract = replay_contract(row)
             data = inputs[key]
             if data['through_ms'] < needed or not data.get('funding_checked'):
                 raise ValueError('INCOMPLETE_INPUT_COVERAGE')
@@ -116,18 +118,19 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
             missing.append({'id':key,'symbol':row['symbol'],'reason':type(exc).__name__+':'+str(exc)[:100]})
             continue
         exit_at, exit_price, reason, ambiguous = None, None, None, False
-        target = price+2*(price-stop)
+        target = price+exit_contract['target_r']*(price-stop)
         for bar in contract:
             hard, take = float(bar['low'])<=stop, float(bar['high'])>=target
             if hard or take:
                 exit_at = int(bar['close_time'])+1
                 exit_price = min(stop,float(bar['open'])) if hard else target
-                reason = 'STOP' if hard else 'TARGET_2R'
+                reason = 'STOP' if hard else f'TARGET_{exit_contract["target_r"]:g}R'
                 ambiguous = (hard and take) or int(bar['open_time'])<start
                 break
         if exit_at is None and needed==end:
             exit_at, exit_price, reason = end, float(contract[-1]['close']), 'TIME_24H'
         paths[key] = {'row':row, 'entry':price, 'stop':stop, 'exit_ms':exit_at,
+                      'exit_contract':exit_contract, 'target_price':target,
                       'exit_price':exit_price, 'exit_reason':reason, 'ambiguous':ambiguous,
                       'marks':{int(b['close_time'])+1:float(b['close']) for b in marks}}
         events[start].append(('entry',key,None))
@@ -168,6 +171,7 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
                 fee = qty*p['entry']*FEE_RATE
                 cash-=fee; fees+=fee
                 trade = {'id':key,'symbol':p['row']['symbol'],'entry_ms':at,'entry_price':p['entry'],
+                         **p['exit_contract'], 'target_price':p['target_price'],
                          'quantity':qty,'risk_usdt':qty*(p['entry']-p['stop']),
                          'notional_usdt':qty*p['entry'],'exit_ms':None,'execution_ambiguous':p['ambiguous']}
                 active[key]=trade
@@ -479,17 +483,30 @@ def _publish_family(directory: Path, db: sqlite3.Connection,
     with _publication_lock(directory):
         family = payload['family']
         reports = {}
+        excluded = {}
         for name in NAV_FAMILIES:
             path = directory/f'research_nav_{name}_report.json'
             if name == family:
                 reports[name] = payload
             elif path.exists():
-                reports[name] = json.loads(path.read_text())
+                previous = json.loads(path.read_text())
+                expected = current_experiment(family=name,
+                    config_hash=(payload.get('experiment') or {}).get('config_hash'))
+                if expected and same_experiment(previous,
+                        {'experiment':expected, 'experiment_id':expected['experiment_id']}):
+                    reports[name] = previous
+                else:
+                    # Keep the old report and immutable history available, but
+                    # never label an old sibling's 2R NAV as the new 1R policy.
+                    excluded[name] = {'reason':'DIFFERENT_OR_UNAVAILABLE_EXPERIMENT',
+                                      'strategy_version':previous.get('strategy_version'),
+                                      'experiment_id':previous.get('experiment_id')}
         merged = dict(payload)
         merged.pop('family',None)
         merged.pop('experiment',None)
         merged.pop('experiment_id',None)
         merged['families'] = {name:_family_metadata(report) for name,report in reports.items()}
+        merged['excluded_family_reports'] = excluded
         merged['family_as_of_ms'] = {name:report['as_of_ms'] for name,report in reports.items()}
         merged['portfolios'] = {name:value for report in reports.values()
                                 for name,value in report['portfolios'].items()}
@@ -751,6 +768,7 @@ def _run_family_locked(directory: Path, *, offline: bool, now: datetime,
             portfolio['experiment'] = experiment
         for name,portfolio in portfolios.items():
             portfolio['series_id'] = f'{NAV_VERSION}:{STRATEGY_VERSION}:{name}:{experiment_id or "unavailable"}'
+        exit_contract = replay_contract({'experiment':experiment, 'experiment_id':experiment_id}) if experiment else None
         payload = {'identity_status':'unavailable' if identity_unavailable else 'verified',
                    'experiment':experiment,'experiment_id':experiment_id,'selection':selection or {},'schema_version':2,'family':family,'nav_version':NAV_VERSION,'strategy_version':STRATEGY_VERSION,
                    'generated_at':now.isoformat(),'as_of_ms':as_of,'portfolios':portfolios,
@@ -768,7 +786,8 @@ def _run_family_locked(directory: Path, *, offline: bool, now: datetime,
                    'population':'independent hypothetical research accounts; no live or managed positions',
                    'method':{'initial_cash_usdt':10000,'price_risk_budget_usdt':50,'max_concurrent':3,
                              'fee_bps_per_side':5,'exit_impact_bps':15,'valuation':'closed 5m mark-price',
-                             'exit_policy':'contract 2R / initial stop / 24h; ambiguous OHLC retained',
+                             'exit_contract':exit_contract,
+                             'exit_policy':f'contract {exit_contract["target_r"]:g}R / initial stop / 24h; ambiguous OHLC retained' if exit_contract else 'unavailable experiment contract',
                              'entry_price':'captured simulated fill; entry impact already included'},
                    'limitations':['5m mark drawdown misses intrabar extremes; no leveraged liquidation model.',
                        'Sharpe requires 30 full UTC daily returns, zero risk-free reference, sqrt(365); descriptive only.',

@@ -28,6 +28,8 @@ from dataclasses import asdict
 from execution_audit import (MODEL_VERSION, QuoteError, validate_depth, quantity_fill,
                              entry_costs, decision_trace, utc_ms)
 from strategy_diagnostics import build_entry_screening
+from strategy_policy import (CURRENT_STRATEGY_VERSION, apply_exit_plan,
+                             exit_policy_for_version, validate_plan_policy)
 
 
 PENDING_SCHEMA_VERSION = 1
@@ -198,6 +200,10 @@ def arm_candidates(
     """
     if ttl_hours <= 0:
         raise ValueError("ttl_hours must be positive")
+    strategy = metadata.get('versions', {}).get('strategy_version')
+    exit_policy = exit_policy_for_version(strategy)
+    if exit_policy is not None:
+        ttl_hours = min(ttl_hours, DEFAULT_TTL_HOURS)
     armed_time = armed_at or utc_now()
     rows = list(rows)
     signal_text = str(metadata.get("signal_bar_close_utc") or "")
@@ -262,14 +268,17 @@ def arm_candidates(
     candidates.sort(key=lambda item: (int(item.get("strength_rank") or 999999), str(item.get("symbol"))))
     source_by_symbol = {str(row['symbol']): row for row in rows} if isinstance(rows, list) else {}
     for candidate in candidates:
+        if exit_policy is not None:
+            candidate['strategy_version'] = strategy
+            candidate['exit_policy'] = dict(exit_policy)
+            candidate['risk_budget_usdt'] = min(50.0, finite(candidate.get('risk_budget_usdt')) or 0.0)
         source = source_by_symbol.get(str(candidate['symbol']), {})
         reference = finite(source.get('close'))
         atr = finite(source.get('atr14'))
         from entry_timing import (make_plan, ENTRY_PLAN_VERSION, CURRENT_ENTRY_PLAN_VERSION,
                                   REVISED_PLAN_VERSIONS, TIMING_VERSION)
         if 'ema20_slope_atr' in source:
-            strategy = metadata.get('versions', {}).get('strategy_version')
-            version = (CURRENT_ENTRY_PLAN_VERSION if strategy == '2.11.0' else
+            version = (CURRENT_ENTRY_PLAN_VERSION if strategy in {'2.11.0', CURRENT_STRATEGY_VERSION} else
                        ENTRY_PLAN_VERSION if strategy == '2.10.0' else TIMING_VERSION)
             candidate['timing_plan'] = make_plan(source, int(armed_time.timestamp()*1000), timing_version=version)
             if version in REVISED_PLAN_VERSIONS:
@@ -310,6 +319,7 @@ def arm_candidates(
                             if mode == 'OBSERVE' else EntryMode.BREAKOUT
                             if source.get('trade_setup') == 'volume_breakout' else EntryMode.PULLBACK),
             ))
+        validate_plan_policy(candidate, expected_strategy_version=strategy)
     return {
         "schema_version": PENDING_SCHEMA_VERSION,
         "status": "armed",
@@ -532,6 +542,7 @@ def evaluate_pending_candidate(candidate: Mapping[str, Any], *, quote: Mapping[s
                               CURRENT_ENTRY_PLAN_VERSION, retest_zone, zone_revision)
     candidate = dict(candidate)
     plan = candidate.get('timing_plan') or {}
+    validate_plan_policy(candidate)
     from plan_rollover import validate_rollover_candidate
     if not validate_rollover_candidate(candidate):
         raise QuoteError('ROLLOVER_EVIDENCE_INVALID')
@@ -620,6 +631,7 @@ def evaluate_pending_candidate(candidate: Mapping[str, Any], *, quote: Mapping[s
         # A once-executable research opportunity must not reappear next cycle
         # as a new child merely because its latest quote has left the zone.
         result.setdefault('first_ready_utc', iso_utc(observed_at))
+    apply_exit_plan(result)
     return result
 
 
@@ -672,6 +684,9 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
             refresh_commit_marker(commit_path, state_path)
         return payload
     now = observed_at or utc_now()
+    expected_strategy_version = (payload.get('strategy_versions') or {}).get('strategy_version')
+    for source in payload.get('candidates', []):
+        validate_plan_policy(source, expected_strategy_version=expected_strategy_version)
     ledger = sqlite3.connect(state_path.parent / 'signal_lifecycle.sqlite3', timeout=30)
     exists = ledger.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lifecycle_signals'").fetchone()
     if exists:
@@ -696,6 +711,7 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
                     elif prior.get('signal_state') in {'EXPIRED', 'INVALIDATED', 'CLOSED'}:
                         source.update(status='EXPIRED' if prior['signal_state'] == 'EXPIRED' else 'REJECTED',
                                       execution_ready=False)
+            validate_plan_policy(source, expected_strategy_version=expected_strategy_version)
             record(ledger, from_mapping(source['lifecycle']))
     checked: list[dict[str, Any]] = []
     attempted = succeeded = failed = 0

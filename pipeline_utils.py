@@ -17,8 +17,11 @@ from typing import Any, Iterator, Sequence
 
 
 DATA_SCHEMA_VERSION = 4
-STRATEGY_VERSION = "2.11.0"
+from strategy_policy import CURRENT_STRATEGY_VERSION
+
+STRATEGY_VERSION = CURRENT_STRATEGY_VERSION
 VERSIONED_SOURCE_FILES = (
+    "strategy_policy.py",
     "strategy_core.py",
     "scripts/build_rust_core.py",
     "rust/strategy_core/Cargo.toml",

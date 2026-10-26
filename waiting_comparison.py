@@ -65,7 +65,7 @@ def observe(directory: Path) -> dict[str, Any]:
 
     IMMEDIATE means the first fresh quote after report publication, not a
     reconstructed price at the signal close. Every branch uses a conservative
-    15bps entry impact assumption, then identical 2R/24h replay and costs.
+    15bps entry impact assumption, then the same versioned target/24h replay and costs.
     """
     from market_snapshot import fetch_json
     from pending_execution import futures_url

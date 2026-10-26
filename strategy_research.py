@@ -21,9 +21,10 @@ from derivatives_enrichment import fetch_funding_history
 from pipeline_utils import atomic_write_json, canonical_sha256, exclusive_lock, parse_utc, STRATEGY_VERSION
 from research_store import fetch_futures_klines
 from research_experiment import (attach_experiment, bind_legacy_outcome, current_experiment,
-    select_experiment, same_experiment, validated_experiment)
+    select_experiment, same_experiment, validated_experiment, replay_contract,
+    CURRENT_REPLAY_MODEL)
 
-MODEL_VERSION = 'forward-replay-2'
+MODEL_VERSION = CURRENT_REPLAY_MODEL
 BAR_MS = 300000
 HORIZON_MS = 24 * 3600000
 VARIANTS = {'baseline': 0, 'quality_70': 70, 'quality_80': 80}
@@ -104,7 +105,8 @@ def funding_cost(events: Iterable[Mapping[str, Any]], start_ms: int, end_ms: int
 
 def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dict[str, Any]],
            now_ms: int) -> dict[str, Any]:
-    """One fixed-risk hypothetical trade: 2R target, initial stop, 24h time exit."""
+    """Versioned 1R/legacy 2R trade, original stop and unchanged 24h time exit."""
+    contract = replay_contract(row)
     entry_ms = timestamp(str(row['quote_observed_utc']))
     # The time exit is the first closed 5m boundary at or after the 24h horizon.
     end_ms = math.ceil((entry_ms + HORIZON_MS) / BAR_MS) * BAR_MS
@@ -115,7 +117,7 @@ def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dic
     risk = entry-stop
     if risk <= 0:
         raise ValueError('INVALID_INITIAL_RISK')
-    target = entry + 2*risk
+    target = entry + contract['target_r']*risk
     exit_price, exit_ms, reason, ambiguous = float(path[-1]['close']), end_ms, 'TIME_24H', False
     for bar in path:
         hit_stop, hit_target = float(bar['low']) <= stop, float(bar['high']) >= target
@@ -123,7 +125,7 @@ def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dic
             # Stops take precedence when both are touched. Any hit in the
             # partial entry candle cannot be proven to have followed entry.
             ambiguous = (hit_stop and hit_target) or int(bar['open_time']) < entry_ms
-            reason = 'STOP' if hit_stop else 'TARGET_2R'
+            reason = 'STOP' if hit_stop else f'TARGET_{contract["target_r"]:g}R'
             exit_price = min(stop, float(bar['open'])) if hit_stop else target
             exit_ms = int(bar['close_time']) + 1
             break
@@ -134,14 +136,14 @@ def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dic
     funding_r = funding_cost(funding, entry_ms, exit_ms, quantity)
     state = row.get('lifecycle') or {}
     result = {'signal_id': state.get('signal_id', row['candidate_id']), 'symbol': row['symbol'],
-              'strategy_version': state.get('strategy_version', 'unknown'),
+              'strategy_version': state.get('strategy_version') or row.get('strategy_version', 'unknown'),
               'source': row.get('signal_origin', 'strength'), 'regime': row.get('market_regime_state'),
               'signal_bar': row.get('signal_bar_close_utc'), 'entry_ms': entry_ms, 'exit_ms': exit_ms,
               'score': row.get('entry_quality_score'), 'score_version': row.get('entry_quality_version'),
               'entry_price': entry, 'exit_price': exit_price, 'initial_stop': stop,
               'gross_r': gross_r, 'fees_r': fees_r, 'exit_slippage_r': slip_r, 'funding_r': funding_r,
               'net_r': gross_r-fees_r-slip_r-funding_r, 'exit_reason': reason,
-              'execution_ambiguous': ambiguous, 'model_version': MODEL_VERSION,
+              'execution_ambiguous': ambiguous, **contract, 'target_price': target,
               'setup_category': row.get('setup_category') or row.get('trade_setup') or 'unknown',
               'population': 'captured executable observations; hypothetical exit policy'}
     result.update(excursions(bars, entry_ms, exit_ms, entry, exit_price, risk))
@@ -381,12 +383,14 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
     source_by_legacy_id = {}
     for row in rows:
         if row.get('observation_phase') != 'allocation':
-            source_by_legacy_id.setdefault(canonical_sha256([MODEL_VERSION, row['candidate_id'],
+            source_by_legacy_id.setdefault(canonical_sha256([replay_contract(row)['model_version'], row['candidate_id'],
                 timestamp(row['quote_observed_utc'])]), row)
     stored = []
     completed_ids = set()
     for key, payload in db.execute('SELECT id,payload FROM replay_outcomes WHERE model_version=?',(MODEL_VERSION,)):
         result = json.loads(payload)
+        if result.get('model_version') != MODEL_VERSION:
+            continue
         if key in source_by_legacy_id:
             result = bind_legacy_outcome(result, source_by_legacy_id[key])
         if experiment and same_experiment(result, {'experiment':experiment,'experiment_id':experiment['experiment_id']}):
@@ -416,7 +420,7 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             continue  # Calibration can use the receipt; replay uses the pre-allocation observation.
         start = timestamp(row['quote_observed_utc'])
         end = math.ceil((start + HORIZON_MS) / BAR_MS) * BAR_MS
-        identity = canonical_sha256([MODEL_VERSION, row['experiment_id'], row['candidate_id'], start])
+        identity = canonical_sha256([replay_contract(row)['model_version'], row['experiment_id'], row['candidate_id'], start])
         if ((row.get('lifecycle') or {}).get('signal_id',row['candidate_id']),start) in completed_ids:
             continue
         if db.execute('SELECT 1 FROM replay_outcomes WHERE id=?', (identity,)).fetchone():
@@ -450,7 +454,7 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             result['input_digest'] = cache[(row['symbol'], job['start'], job['end'])][2]
             with db:
                 db.execute('INSERT OR IGNORE INTO replay_outcomes VALUES(?,?,?,?,?,?)',
-                           (identity, MODEL_VERSION, result['signal_id'], job['start'],
+                           (identity, result['model_version'], result['signal_id'], job['start'],
                             result['exit_ms'], json.dumps(result)))
                 db.execute('DELETE FROM research_work_queue WHERE id=?', (identity,))
             completed += 1
@@ -459,6 +463,7 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             failures[type(exc).__name__ + ':' + str(exc)[:160]] += 1
     outcomes=stored
     report=calibrate(outcomes, experiment)
+    report['exit_contract'] = replay_contract({'strategy_version': STRATEGY_VERSION})
     report['observation_isolation']=isolation
     report['all_history_observations']=len(all_rows)
     if any(key != 'HORIZON_PENDING' for key in failures):
@@ -473,6 +478,7 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
         atomic_write_json(directory/f'shadow_{variant}.json',{'model_version':MODEL_VERSION,'threshold':threshold,
                           'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
                           'initial_cash_usdt':10000,'risk_per_trade_usdt':50,'max_positions':3,
+                          'exit_contract':report['exit_contract'],
                           'summary':statistics(trades),'trades':trades})
     # A completed label is distinct from a current-version sample. Do not mix
     # legacy strategy outcomes into evidence for a freshly versioned policy.
@@ -496,7 +502,8 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
     report['active_policy']=rollback(db,report['active_policy'],outcomes,directory/'active_entry_policy.json',now)
     atomic_write_json(directory/'entry_quality_calibration.json',{
         'population':'hypothetical research replay outcomes; not account fills or positions',
-        'matching_rule':'versioned signal observation with fixed 2R target and 24h replay',
+        'matching_rule':f'versioned signal observation with fixed {report["exit_contract"]["target_r"]:g}R target and 24h replay',
+        'exit_contract':report['exit_contract'],
         'generated_at':now.isoformat(),'strategy_version':STRATEGY_VERSION,
         'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
         'bins':report.get('calibration',[]),'shadow_holdout_bins':report.get('calibration',[])})

@@ -96,8 +96,10 @@ class StrategyV211IntegrationTests(unittest.TestCase):
     def test_new_experiment_does_not_pool_legacy_timing(self):
         row=self.evaluate(self.arm(),105,103.4)
         stamped=capture_experiment(row)
-        expected=current_experiment(config_hash=self.metadata['versions']['strategy_config_hash'])
-        self.assertEqual(stamped['experiment_id'],expected['experiment_id'])
+        expected=stamped['experiment']
+        current=current_experiment(config_hash=self.metadata['versions']['strategy_config_hash'])
+        self.assertEqual(expected['strategy_version'],'2.11.0')
+        self.assertNotEqual(stamped['experiment_id'],current['experiment_id'])
         legacy=self.evaluate(self.arm('2.10.0'),90,103.4)
         legacy=capture_experiment(legacy)
         accepted,stats=select_experiment([legacy,stamped],expected)

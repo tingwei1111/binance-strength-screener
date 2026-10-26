@@ -29,6 +29,7 @@ class WatchlistImprovementsTests(unittest.TestCase):
         source = row('ZENUSDT')
         source['futures_tick_size'] = .01
         source.update(entry_status='waiting_pullback', recommended_notional_usdt=1000,
+                      risk_budget_usdt=50,
                       entry_zone_low=96, entry_zone_high=98, initial_stop=94,
                       trade_setup='healthy_pullback')
         meta = self.metadata()

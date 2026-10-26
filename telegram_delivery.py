@@ -439,7 +439,7 @@ def build_entry_screening_messages(report: dict[str, Any]) -> list[str]:
             lines.append(f"上方歷史壓力 {display_price(context['resistance_price'])}｜淨 RR（未含未來 funding）{f'{rr:.2f}' if rr is not None else '待報價'}")
             lines.append(f"空間估算採觀察價 {display_price(context.get('reference_price'))}；非計畫成交價")
         else:
-            lines.append('上方壓力：尚未辨識，不以示意 2R 當目標')
+            lines.append('上方壓力：尚未辨識；壓力位與固定 R 出場目標分開判讀')
         if tracking.get('history_bars'):
             lines.append(f"前 {tracking['history_bars']} 個觀察棒 Top50 比例 {tracking['top50_fraction']:.0%}｜名次改善 {tracking['rank_improvement']:+d}")
         block = '\n'.join(lines) + '\n'
@@ -497,6 +497,14 @@ def build_monitor_summary_messages(
         '4H 訊號：' + text(local_time(report.get('signal_bar_close_utc'))) + ' 台北',
         f"符合條件 {counts['ready']}｜等待觸發 {counts['waiting']}｜暫不進場 {counts['blocked']}｜僅觀察 {observing}",
     ]
+    from strategy_policy import policy_notification_lines
+    recorded_version = (metadata.get('versions') or {}).get('strategy_version')
+    if recorded_version:
+        header.append('計畫版本：V' + text(recorded_version))
+    header.extend(policy_notification_lines({
+        'strategy_version': (metadata.get('versions') or {}).get('strategy_version'),
+        'exit_policy': metadata.get('exit_policy'),
+    }))
     if candidates and not report.get('source_matches'):
         header.append('⚠️ 監控資料與本輪不一致，舊計畫暫不適用。')
     if pre_breakout.get('watchlist') and not watch_matches:
@@ -523,6 +531,8 @@ def build_monitor_summary_messages(
                 + (f"｜觸發參考 {display_price(row['trigger_price'])}" if row.get('trigger_price') else ''),
                 '有效至：' + text(local_time(row.get('expires_utc'))) + ' 台北',
             ])
+            if status == 'ready':
+                lines.extend(policy_notification_lines(row, ready=True))
         if watch:
             lines.append('型態：' + text(watch.get('setup_label') or '待更新'))
             if watch.get('reasons'):

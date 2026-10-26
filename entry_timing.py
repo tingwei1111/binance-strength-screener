@@ -464,6 +464,11 @@ def format_timing_notification(row: Mapping[str, Any], *, reminder: bool = False
         lines.append('型態首次確認：' + escape(local_time(event_time)) + ' 台北；本次確認最晚至 '
                      + escape(local_time(deadline)) + ' 台北，仍須符合最新收盤與原價位風控。')
     lines.append('計畫有效至：' + escape(local_time(row.get('expires_utc'))) + ' 台北')
+    from strategy_policy import policy_notification_lines, row_strategy_version
+    recorded_version = row_strategy_version(row)
+    if recorded_version:
+        lines.append('計畫版本：V' + escape(recorded_version) + '（依建立時規則）')
+    lines.extend(policy_notification_lines(row, ready=verdict.startswith('✅')))
     if status in {'REJECTED', 'EXPIRED'}:
         next_step = '本輪停止等待進場，等待新的 4H 計畫。'
     elif status == 'READY':

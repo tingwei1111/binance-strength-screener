@@ -340,13 +340,15 @@ def validate_derivative_coverage(
     return coverage
 
 
-def valid_initial_pending_candidate(row: dict[str, Any]) -> bool:
+def valid_initial_pending_candidate(row: dict[str, Any], *, expected_strategy_version: str | None = None) -> bool:
     """Accept fresh plans or an audited, bounded v3 child; never publish READY."""
     if row.get("execution_ready") is True or int(row.get("strength_rank") or 999999) > 50:
         return False
     plan = row.get("timing_plan") or {}
     from plan_rollover import validate_rollover_candidate
+    from strategy_policy import validate_plan_policy
     try:
+        validate_plan_policy(row, expected_strategy_version=expected_strategy_version)
         if not validate_rollover_candidate(row):
             return False
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
@@ -576,13 +578,16 @@ def validate_pipeline_outputs(
         raise PipelineError("pending execution and ranking execution ids are misaligned")
     if pending_payload.get("signal_bar_close_utc") != metadata.get("signal_bar_close_utc"):
         raise PipelineError("pending execution signal bar is misaligned")
+    pending_version = (pending_payload.get('strategy_versions') or {}).get('strategy_version')
+    if pending_version is not None and pending_version != versions.get('strategy_version'):
+        raise PipelineError("pending execution and ranking strategy versions are misaligned")
     pending_rows = pending_payload.get("candidates", [])
     if int(pending_payload.get("candidate_count") or 0) != len(pending_rows):
         raise PipelineError("pending execution candidate count is inconsistent")
     invalid_pending = [
         str(row.get("symbol"))
         for row in pending_rows
-        if not valid_initial_pending_candidate(row)
+        if not valid_initial_pending_candidate(row, expected_strategy_version=versions.get('strategy_version'))
     ]
     if invalid_pending:
         raise PipelineError(

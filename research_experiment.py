@@ -15,12 +15,41 @@ import sqlite3
 from typing import Any, Iterable, Mapping
 
 from pipeline_utils import STRATEGY_VERSION, canonical_sha256, parse_utc
+from strategy_policy import row_strategy_version, target_r_for
 
 SCHEMA = 'research-experiment-v1'
 SIZING_MODEL = 'fixed-risk50-cash10000-max3-no-leverage-v1'
 REPLAY_MODEL = 'forward-replay-2'
+CURRENT_REPLAY_MODEL = 'forward-replay-3-1r'
+REPLAY_MODELS_BY_STRATEGY_VERSION = {'2.12.0': 'forward-replay-3-1r'}
 DIMENSIONS = ('family', 'strategy_version', 'config_hash', 'timing_version',
               'execution_model', 'sizing_model', 'cost_model')
+
+
+def replay_model_for_version(version: str | None) -> str:
+    """Keep the legacy 2R model immutable when the running policy changes."""
+    return REPLAY_MODELS_BY_STRATEGY_VERSION.get(version, REPLAY_MODEL)
+
+
+def replay_contract(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve exits from recorded version evidence, rejecting mixed contracts."""
+    version = row_strategy_version(row)
+    experiment = None
+    if 'experiment' in row or 'experiment_id' in row:
+        experiment = validated_experiment(row.get('experiment'))
+        if not experiment or row.get('experiment_id') != experiment['experiment_id']:
+            raise ValueError('INVALID_REPLAY_EXPERIMENT')
+        if version and version != experiment['strategy_version']:
+            raise ValueError('REPLAY_EXPERIMENT_VERSION_MISMATCH')
+        version = version or experiment['strategy_version']
+    model = replay_model_for_version(version)
+    if experiment and not experiment['execution_model'].endswith('+' + model):
+        raise ValueError('REPLAY_EXPERIMENT_MODEL_MISMATCH')
+    if row.get('model_version') and row['model_version'] != model:
+        raise ValueError('REPLAY_MODEL_VERSION_MISMATCH')
+    target = target_r_for(dict(row, strategy_version=version))
+    return {'model_version': model, 'target_r': target, 'max_holding_hours': 24,
+            'target_basis': 'entry_fill_minus_original_stop', 'target_is_before_costs': True}
 
 
 def make_experiment(*, family: str, strategy_version: str, config_hash: str,
@@ -108,7 +137,11 @@ def load_config_provenance(directory: Path) -> dict[tuple[str, int], dict[str, A
 def observation_experiment(row: Mapping[str, Any], family: str = 'quality', *,
                            provenance: Mapping | None = None) -> dict[str, Any] | None:
     life = row.get('lifecycle') or {}
-    version = life.get('strategy_version') or row.get('strategy_version')
+    try:
+        version = row_strategy_version(row)
+        target_r_for(row)
+    except (TypeError, ValueError):
+        return None
     recorded_configs = [row[k] for k in ('strategy_config_hash','config_hash') if row.get(k)]
     suffix = str(life.get('signal_id') or '').rsplit(':',1)[-1]
     if re.fullmatch('[0-9a-f]{64}',suffix):
@@ -127,6 +160,9 @@ def observation_experiment(row: Mapping[str, Any], family: str = 'quality', *,
                 or (family == 'quality' and row.get('execution_model_version') and not
                     explicit['execution_model'].startswith(str(row['execution_model_version'])+'+'))):
             return None
+        replay_model = explicit['execution_model'].rsplit('+', 1)[-1]
+        if replay_model.startswith('forward-replay-') and replay_model != replay_model_for_version(explicit['strategy_version']):
+            return None
         return explicit
     config = recorded_configs[0] if recorded_configs else None
     if not config and provenance:
@@ -144,7 +180,7 @@ def observation_experiment(row: Mapping[str, Any], family: str = 'quality', *,
     if not all((version, config, timing)):
         return None
     return make_experiment(family=family, strategy_version=version, config_hash=config,
-                           timing_version=timing, execution_model=f'{entry_model}+{REPLAY_MODEL}')
+                           timing_version=timing, execution_model=f'{entry_model}+{replay_model_for_version(version)}')
 
 
 def attach_experiment(row: Mapping[str, Any], family: str = 'quality', *,
@@ -164,7 +200,8 @@ def attach_experiment(row: Mapping[str, Any], family: str = 'quality', *,
             'method':'recorded_envelope' if 'experiment' in row else 'derived_legacy_contract',
             'config_source':config_source,'config_hash':experiment['config_hash'],
             'run_ids':proof['run_ids'] if proof and config_source.startswith('immutable') else [],
-            'replay_contract':'forward-replay-2: fixed 5bps/side, exit15bps, published funding',
+            'replay_contract':experiment['execution_model'].rsplit('+', 1)[-1] +
+                ': versioned target, 24h, fixed 5bps/side, exit15bps, published funding',
             'timing_source':'recorded_timing_plan','execution_source':
                 'recorded_execution_model_version' if family == 'quality' else 'recorded_timing_v1_and_entry_impact15'}
     else:
@@ -235,7 +272,8 @@ def bind_legacy_outcome(outcome: Mapping[str, Any], observation: Mapping[str, An
     experiment = validated_experiment(observation.get('experiment'))
     try:
         risk = float(observation['simulated_entry_price']) - float(observation['initial_stop'])
-        valid = (experiment and outcome['model_version'] == REPLAY_MODEL and risk > 0
+        model = replay_contract(observation)['model_version']
+        valid = (experiment and outcome['model_version'] == model and risk > 0
             and outcome['strategy_version'] == experiment['strategy_version']
             and outcome['entry_ms'] == int(parse_utc(observation['quote_observed_utc']).timestamp() * 1000)
             and outcome['symbol'] == observation['symbol']
@@ -247,5 +285,5 @@ def bind_legacy_outcome(outcome: Mapping[str, Any], observation: Mapping[str, An
         valid = False
     if valid:
         result.update(experiment=experiment, experiment_id=experiment['experiment_id'],
-                      experiment_provenance='derived_immutable_source_join_and_verified_forward_replay_2_costs')
+                      experiment_provenance='derived_immutable_source_join_and_verified_' + model.replace('-', '_') + '_costs')
     return result

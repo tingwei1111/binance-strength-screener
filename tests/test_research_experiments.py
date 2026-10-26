@@ -123,10 +123,10 @@ class ExperimentTests(unittest.TestCase):
             (path/'binance_strength_ranking.json').write_text(json.dumps({'metadata':{'versions':{
                 'strategy_version':STRATEGY_VERSION,'strategy_config_hash':'a'*64}}}))
             db=sqlite3.connect(':memory:');init_db(db)
-            identity=canonical_sha256(['forward-replay-2',row['candidate_id'],self.fixture.start])
+            identity=canonical_sha256([legacy['model_version'],row['candidate_id'],self.fixture.start])
             payload=json.dumps(legacy)
             db.execute('INSERT INTO replay_outcomes VALUES(?,?,?,?,?,?)',
-                (identity,'forward-replay-2',legacy['signal_id'],legacy['entry_ms'],legacy['exit_ms'],payload));db.commit()
+                (identity,legacy['model_version'],legacy['signal_id'],legacy['entry_ms'],legacy['exit_ms'],payload));db.commit()
             result=run_research(db,path,[row],fetch_market=False,
                                now=datetime.fromtimestamp((self.fixture.start+HORIZON_MS)/1000,timezone.utc))
             self.assertEqual(result['completed_outcomes'],1)
