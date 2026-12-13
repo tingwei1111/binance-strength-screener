@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 
-DATA_SCHEMA_VERSION = 4
+DATA_SCHEMA_VERSION = 5
 from strategy_policy import CURRENT_STRATEGY_VERSION
 
 STRATEGY_VERSION = CURRENT_STRATEGY_VERSION
@@ -58,6 +58,7 @@ VERSIONED_SOURCE_FILES = (
     "market_snapshot.py",
     "oi_price_analyzer.py",
     "evaluate_shadow_cvd.py",
+    "factor_research.py",
     "healthcheck.py",
     "scheduler.py",
     "build_binance_universe.py",

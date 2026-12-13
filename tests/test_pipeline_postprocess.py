@@ -285,6 +285,7 @@ class PostprocessTests(unittest.TestCase):
                 atomic_write_json(Path(args[args.index("--status-file") + 1]), {"status": "success"})
             elif "--output" in args:
                 atomic_write_json(Path(args[args.index("--output") + 1]), {"status": "success"})
+                atomic_write_json(Path(args[args.index("--net-output") + 1]), {"status": "no_data"})
         with patch.object(post, "_run_command", side_effect=command):
             result = post.recover_postprocess(self.directory, phase="research", now=self.now)
         self.assertEqual(result[0]["status"], "success")
@@ -292,6 +293,7 @@ class PostprocessTests(unittest.TestCase):
         for flag in ("--ranking", "--enrichment", "--history", "--ranking-source"):
             self.assertEqual(Path(first[first.index(flag) + 1]).parent, archive)
         self.assertEqual(post.read_json(self.directory / "research_update_status.json")["status"], "success")
+        self.assertEqual(post.read_json(self.directory / "net_factor_report.json")["status"], "no_data")
 
 
 class PipelineBoundaryTests(unittest.TestCase):

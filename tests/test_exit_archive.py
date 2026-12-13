@@ -137,7 +137,7 @@ class ExitArchiveTests(unittest.TestCase):
         from research_experiment import attach_experiment
         with closing(sqlite3.connect(self.db)) as db, db:
             digest = db.execute('SELECT id FROM research_inputs').fetchone()[0]
-            for v in ('2.12.0', '2.13.0', '2.14.0'):
+            for v in ('2.12.0', '2.13.0', '2.14.0', '2.15.0'):
                 row = deepcopy(self.row)
                 for field in ('experiment', 'experiment_id', 'experiment_provenance'):
                     row.pop(field, None)
@@ -155,7 +155,7 @@ class ExitArchiveTests(unittest.TestCase):
         report = run(self.root, now=self.now)
         groups = list(report['experiments'].values())
         self.assertEqual(sorted(g['comparison']['strategy_version'] for g in groups),
-                         ['2.12.0', '2.13.0', '2.14.0', STRATEGY_VERSION])
+                         ['2.12.0', '2.13.0', '2.14.0', '2.15.0', STRATEGY_VERSION])
         self.assertTrue(all(g['comparison']['n'] == 1 for g in groups))
 
     def test_missing_inputs_are_never_created(self):

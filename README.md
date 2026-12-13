@@ -1,5 +1,9 @@
 # 幣安現貨／永續合約標的母體
 
+2026-12-13 **V2.16.0** 新增 [八項選幣因子驗證與 CVD 歷史比較](docs/FACTORS_V216.md)。
+研究更新後自動輸出 `data/net_factor_report.json`，比較原 Top 50 扣費後的排名表現。
+原始選幣權重與 1R 通知維持不變。
+
 2026-12-13 **V2.15.0** 在 4H 研究工作後自動執行 [出場與成本壓力測試](docs/STRESS_V215.md)。
 可在 `data/exit_stress_report.json` 檢查成本加倍、七個目標與移除單月或單一幣種的結果。
 原有通知、停損和風險上限維持不變。
@@ -117,7 +121,8 @@ python3 evaluate_shadow_cvd.py
 ```
 
 輸出的 `data/shadow_cvd_ic_report.json` 會比較舊成交量分數與 Shadow CVD 對
-4H／24H 前瞻毛報酬的逐日 Spearman IC。
+4H／24H 前瞻毛報酬的逐輪 Spearman IC。另看 `data/net_factor_report.json`
+取得 4H、24H、3D、7D 淨報酬與 15% 量價因子替換比較。
 
 主要分數仍將 Robust Z-score 限制在 `[-4, 4]`，避免極端值支配整體排名；若多個標的同分，系統會以相同權重的未截斷 Robust Z-score 作為細排分數 `strength_tiebreak_score`。因此頂端同為 `4.0` 時，不再以幣種代碼的字母順序決定先後。
 
@@ -205,7 +210,7 @@ WATCH/ACTIVE/EXPIRED/INVALIDATED/CLOSED 與 WAIT/READY/ENTERED/MISSED。
 - `data/binance_research.sqlite3` — 僅附加寫入且可重複安全執行的研究資料庫
 - `data/research_update_status.json` — 最近一次資料庫與績效更新狀態
 
-第一次執行時，每個標的最多會回補 180 筆 4 小時 OI 與基差資料。原始時間序列會在暫存區交給研究資料庫後移除，不會再重複保存在 Top 50 JSON。後續執行會使用主鍵，只保留新增的觀察值。資料庫會保存每次完整的 351 檔排名訊號，而委託簿與合約風險快照仍只保存前 50 名；只有 3 至 5 個優質多單標的，才會在 4 小時、24 小時、3 天及 7 天週期完整結束後加入後續績效標籤。
+第一次執行時，每個標的最多會回補 180 筆 4 小時 OI 與基差資料。原始時間序列會在暫存區交給研究資料庫後移除，不會再重複保存在 Top 50 JSON。後續執行會使用主鍵，只保留新增的觀察值。資料庫保存每次完整排名，委託簿與合約風險快照涵蓋原前 50 名。排程中有開場報價與模擬成交估價的前 50 名標的，會在 4 小時、24 小時、3 天及 7 天各自到期後依序補上績效標籤。
 
 所有 JSON 的價格、報酬率、分數、比率與部位欄位都使用真正的 JSON 數字，缺值使用 `null`，不再以數字字串或空字串表示。CSV 與 Telegram 顯示時才會套用小數位格式。
 

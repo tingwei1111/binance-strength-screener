@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate old-volume and shadow-CVD factor IC from the research ledger."""
+"""Publish net-return factor diagnostics alongside the historical gross IC report."""
 
 from __future__ import annotations
 
@@ -10,42 +10,11 @@ import math
 from pathlib import Path
 import sqlite3
 from statistics import fmean
-from typing import Sequence
+from contextlib import closing
+
+from factor_research import build_factor_report, spearman
 
 from pipeline_utils import atomic_write_json
-
-
-def _average_ranks(values: Sequence[float]) -> list[float]:
-    """Return 1-based average ranks, including deterministic tie handling."""
-    order = sorted(range(len(values)), key=lambda index: values[index])
-    ranks = [0.0] * len(values)
-    start = 0
-    while start < len(order):
-        end = start + 1
-        while end < len(order) and values[order[end]] == values[order[start]]:
-            end += 1
-        average = (start + 1 + end) / 2.0
-        for index in order[start:end]:
-            ranks[index] = average
-        start = end
-    return ranks
-
-
-def _pearson(left: Sequence[float], right: Sequence[float]) -> float | None:
-    if len(left) != len(right) or len(left) < 3:
-        return None
-    left_mean = fmean(left)
-    right_mean = fmean(right)
-    numerator = sum((x - left_mean) * (y - right_mean) for x, y in zip(left, right))
-    denominator = math.sqrt(
-        sum((x - left_mean) ** 2 for x in left)
-        * sum((y - right_mean) ** 2 for y in right)
-    )
-    return None if denominator <= 0 else numerator / denominator
-
-
-def spearman(left: Sequence[float], right: Sequence[float]) -> float | None:
-    return _pearson(_average_ranks(left), _average_ranks(right))
 
 
 def build_ic_report(connection: sqlite3.Connection) -> dict[str, object]:
@@ -99,6 +68,7 @@ def build_ic_report(connection: sqlite3.Connection) -> dict[str, object]:
 
     return {
         "generated_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "return_basis": "legacy gross_return_pct, after modeled slippage, before fees and funding",
         "method": "per-run cross-sectional Spearman rank IC; summary is the arithmetic mean of run ICs",
         "minimum_symbols_per_run": 3,
         "summary": summary,
@@ -111,19 +81,31 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, default=Path("data/binance_research.sqlite3"))
     parser.add_argument("--output", type=Path, default=Path("data/shadow_cvd_ic_report.json"))
+    parser.add_argument("--net-output", type=Path,
+                        help="Net factor report. Defaults to net_factor_report.json next to --output.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    connection = sqlite3.connect(args.database)
-    connection.row_factory = sqlite3.Row
-    try:
+    net_path = args.net_output or args.output.with_name("net_factor_report.json")
+    database = args.database.resolve()
+    if (len({database, net_path.resolve(), args.output.resolve()}) != 3
+            or any(p.suffix.lower() != ".json" for p in (net_path, args.output))):
+        raise ValueError("Use two separate JSON report files outside the database")
+    # Use one consistent read snapshot. Never create an empty database on a typo.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=10)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
         report = build_ic_report(connection)
-    finally:
-        connection.close()
+        net = build_factor_report(connection)
+    net["generated_utc"] = report["generated_utc"]
+    json.dumps(net, allow_nan=False)
+    atomic_write_json(net_path, net)
     atomic_write_json(args.output, report)
-    print(json.dumps(report["summary"], ensure_ascii=False))
+    print(json.dumps(dict(report["summary"], net_report=str(net_path),
+                          net_status=net["status"], net_coverage=net["coverage"]), ensure_ascii=False))
     return 0
 
 

@@ -177,6 +177,9 @@ CSV_FIELDS = [
     "quality_long_rank",
     "recommendation_reason",
     "signal_bar_close_utc",
+    "volume_acceleration",
+    "atr_compression",
+    "breakout_quality",
 ]
 
 FUNDING_CROWDING_LIMIT_BPS = 10.0  # 0.1%
@@ -653,6 +656,18 @@ def calculate_shadow_cvd_metrics(
     }
 
 
+def closed_bar_diagnostics(highs, lows, closes, quote_volumes, atr14):
+    """Shadow features only. Both ATR and volume baselines exclude the recent window."""
+    previous_atr = average_true_range(highs[-29:-14], lows[-29:-14], closes[-29:-14])
+    previous_volume = math.fsum(quote_volumes[-12:-6])
+    return {
+        "volume_acceleration": math.fsum(quote_volumes[-6:]) / previous_volume - 1
+        if previous_volume > 0 else None,
+        "atr_compression": 1 - atr14 / previous_atr if previous_atr > 0 else None,
+        "breakout_quality": (closes[-1] - max(closes[-21:-1])) / atr14 if atr14 > 0 else None,
+    }
+
+
 def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[dict[str, float | int]]) -> dict[str, Any]:
     if len(bars) < 220:
         raise ValueError("fewer than 220 closed 4h bars")
@@ -780,6 +795,7 @@ def analyze_symbol(symbol: str, bars: list[dict[str, float | int]], btc: list[di
         "atr14_pct": atr14 / closes[-1] * 100.0,
         "prior_high_20": prior_high_20,
         **compression,
+        **closed_bar_diagnostics(highs, lows, closes, quote_volumes, atr14),
         "alpha_positive": alpha_raw > 0,
         "trend_positive": trend_raw > 0,
         "above_ema20": closes[-1] > ema20_values[-1],
@@ -986,6 +1002,9 @@ def build_ranking(
             "trend_z": format_number(row["trend_z"], 4),
             "volume_confirmation_z": format_number(row["volume_confirmation_z"], 4),
             "shadow_cvd_score": format_number(row["shadow_cvd_score"], 4),
+            "volume_acceleration": row.get("volume_acceleration"),
+            "atr_compression": row.get("atr_compression"),
+            "breakout_quality": row.get("breakout_quality"),
             "alpha_raw_pct": format_number(pct_from_log(row["alpha_raw"]), 4),
             "trend_raw_pct": format_number(pct_from_log(row["trend_raw"]), 4),
             "volume_confirmation_raw": format_number(row["volume_confirmation_raw"], 6),

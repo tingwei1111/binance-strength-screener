@@ -228,7 +228,8 @@ def run_research(directory: Path, job: dict[str, Any], archive: Path) -> dict[st
     result = read_json(status_file)
     _run_command([sys.executable, str(PROJECT_DIR / "evaluate_shadow_cvd.py"),
                   "--database", str(directory / "binance_research.sqlite3"),
-                  "--output", str(target / "shadow_cvd_ic_report.json")])
+                  "--output", str(target / "shadow_cvd_ic_report.json"),
+                  "--net-output", str(target / "net_factor_report.json")])
     return result
 
 
@@ -369,9 +370,10 @@ def refresh_pipeline_status(directory: Path, execution_id: str) -> None:
             status["research_postprocess_status"] = phases["research"].get("status", "pending")
             if research_result:
                 atomic_write_json(directory / "research_update_status.json", research_result)
-                shadow = target / "shadow_cvd_ic_report.json"
-                if shadow.exists():
-                    atomic_write_json(directory / "shadow_cvd_ic_report.json", read_json(shadow))
+                for name in ("shadow_cvd_ic_report.json", "net_factor_report.json"):
+                    source = target / name
+                    if source.exists():
+                        atomic_write_json(directory / name, read_json(source))
             atomic_write_json(path, status)
     except PipelineBusyError:
         # The per-phase journals remain authoritative; the next recovery tick

@@ -5,9 +5,9 @@ from datetime import timedelta
 import math
 from typing import Any, Mapping
 
-CURRENT_STRATEGY_VERSION = '2.15.0'
+CURRENT_STRATEGY_VERSION = '2.16.0'
 POLICY_ID = 'no-rollover-1r-v1'
-ONE_R_STRATEGY_VERSIONS = frozenset({'2.12.0', '2.13.0', '2.14.0', '2.15.0'})
+ONE_R_STRATEGY_VERSIONS = frozenset({'2.12.0', '2.13.0', '2.14.0', '2.15.0', '2.16.0'})
 
 
 def exit_policy_for_version(version: str | None) -> dict[str, Any] | None:

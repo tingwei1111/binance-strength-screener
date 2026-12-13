@@ -87,6 +87,9 @@ UNIVERSE_NUMERIC_FIELDS = {
 }
 
 RANKING_NUMERIC_FIELDS = {
+    "volume_acceleration",
+    "atr_compression",
+    "breakout_quality",
     "strength_rank",
     "strength_percentile",
     "strength_score",

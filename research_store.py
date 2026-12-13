@@ -2,8 +2,8 @@
 """Persist daily signals, derivative history, and forward outcome labels.
 
 SQLite provides an idempotent append-only research ledger without introducing a
-service dependency.  Only quality-long picks receive forward performance labels;
-all Top 50 rows are retained as contemporaneous signal evidence.
+service dependency. Scheduled original Top 50 names with opening quotes can
+receive forward performance labels. Factor diagnostics never change selection.
 """
 
 from __future__ import annotations
@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS signals (
     old_vol_score REAL,
     shadow_cvd_score REAL,
     shadow_cvd_raw REAL,
+    volume_acceleration REAL,
+    atr_compression REAL,
+    breakout_quality REAL,
+    cost_efficiency REAL,
     net_cvd_24h_base REAL,
     taker_ratio_24h REAL,
     alpha_raw_pct REAL,
@@ -311,6 +315,10 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
         "old_vol_score": "REAL",
         "shadow_cvd_score": "REAL",
         "shadow_cvd_raw": "REAL",
+        "volume_acceleration": "REAL",
+        "atr_compression": "REAL",
+        "breakout_quality": "REAL",
+        "cost_efficiency": "REAL",
         "net_cvd_24h_base": "REAL",
         "taker_ratio_24h": "REAL",
         "open_quote_time_utc": "TEXT",
@@ -464,6 +472,21 @@ def _insert_histories(
     return counts
 
 
+def cost_efficiency(row: dict[str, Any]) -> float | None:
+    """One spot ATR in bps / (25 bps fixed budget + opening futures half spread).
+
+    A scale diagnostic, never a fill prediction. No later order book, realized
+    funding or final outcome enters the denominator.
+    """
+    ask = finite_float(row.get("open_futures_ask"))
+    bid = finite_float(row.get("open_futures_bid"))
+    atr_pct = finite_float(row.get("atr14_pct"))
+    if ask is None or bid is None or atr_pct is None or not 0 < bid <= ask or atr_pct <= 0:
+        return None
+    half_spread_bps = (ask - bid) / (ask + bid) * 10_000
+    return finite_float(100 * atr_pct / (25 + half_spread_bps))
+
+
 def record_daily_research(
     connection: sqlite3.Connection,
     ranking_payload: dict[str, Any],
@@ -537,6 +560,10 @@ def record_daily_research(
                 "old_vol_score": finite_float(row.get("volume_confirmation_z")),
                 "shadow_cvd_score": finite_float(row.get("shadow_cvd_score")),
                 "shadow_cvd_raw": finite_float(row.get("shadow_cvd_raw")),
+                "volume_acceleration": finite_float(row.get("volume_acceleration")),
+                "atr_compression": finite_float(row.get("atr_compression")),
+                "breakout_quality": finite_float(row.get("breakout_quality")),
+                "cost_efficiency": cost_efficiency(row),
                 "net_cvd_24h_base": finite_float(row.get("net_cvd_24h_base")),
                 "taker_ratio_24h": finite_float(row.get("taker_ratio_24h")),
                 "alpha_raw_pct": finite_float(row.get("alpha_raw_pct")),
