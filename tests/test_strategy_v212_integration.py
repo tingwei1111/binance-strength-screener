@@ -50,11 +50,18 @@ class StrategyV212IntegrationTests(unittest.TestCase):
             depth={'asks':[[price,10000]],'bids':[[price-.01,10000]]},
             candles=self.bars(),observed_at=self.origin+timedelta(minutes=minutes,seconds=20))
 
+    def test_newer_policy_keeps_historical_v212_timing_and_identity(self):
+        row = self.arm('2.12.0')['candidates'][0]
+        self.assertEqual(row['strategy_version'], '2.12.0')
+        self.assertEqual(row['timing_plan']['timing_version'], 'timing-v3')
+        self.assertTrue(valid_initial_pending_candidate(row, expected_strategy_version='2.12.0'))
+        self.assertEqual(self.evaluate(row)['trade_exit_plan']['target_r'], 1.)
+
     def test_new_plan_keeps_v3_original_signal_ttl_and_caps_only_pending_budget(self):
         payload=self.arm(ttl=8.,minutes=120)
         row=payload['candidates'][0]
         self.assertEqual(row['timing_plan']['timing_version'],'timing-v3')
-        self.assertEqual(row['strategy_version'],'2.12.0')
+        self.assertEqual(row['strategy_version'],CURRENT_STRATEGY_VERSION)
         self.assertEqual(row['exit_policy'],exit_policy_for_version('2.12.0'))
         self.assertEqual(row['risk_budget_usdt'],50.)
         self.assertEqual(parse_utc(row['expires_utc']),self.origin+timedelta(hours=4,milliseconds=-1))

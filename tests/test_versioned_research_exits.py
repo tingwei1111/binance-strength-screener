@@ -58,7 +58,7 @@ class VersionedResearchExitsTests(unittest.TestCase):
         self.assertEqual((old['model_version'], old['target_r'], old['target_price'], old['exit_reason']),
                          ('forward-replay-2', 2., 120., 'TIME_24H'))
         self.assertEqual((new['model_version'], new['target_r'], new['target_price'], new['exit_reason']),
-                         ('forward-replay-3-1r', 1., 110., 'TARGET_1R'))
+                         ('forward-replay-4-ranked-1r', 1., 110., 'TARGET_1R'))
         self.assertEqual(old['exit_ms'], self.start+HORIZON_MS)
         self.assertEqual(new['exit_ms'], self.start+2*BAR_MS)
         self.assertAlmostEqual(new['net_r'], 1-(100+110)*.0005/10-110*.0015/10)
@@ -204,7 +204,7 @@ class VersionedResearchExitsTests(unittest.TestCase):
                 db.execute("UPDATE replay_outcomes SET payload='{}' WHERE id='legacy'")
             calibration = json.loads((directory/'entry_quality_calibration.json').read_text())
             self.assertIn('fixed 1R target', calibration['matching_rule'])
-            self.assertEqual(calibration['exit_contract']['model_version'], 'forward-replay-3-1r')
+            self.assertEqual(calibration['exit_contract']['model_version'], 'forward-replay-4-ranked-1r')
 
     def test_nav_publishes_one_r_contract_and_preserves_old_report(self):
         row = self.row()

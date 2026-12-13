@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
@@ -28,7 +29,7 @@ from dataclasses import asdict
 from execution_audit import (MODEL_VERSION, QuoteError, validate_depth, quantity_fill,
                              entry_costs, decision_trace, utc_ms)
 from strategy_diagnostics import build_entry_screening
-from strategy_policy import (CURRENT_STRATEGY_VERSION, apply_exit_plan,
+from strategy_policy import (ONE_R_STRATEGY_VERSIONS, apply_exit_plan,
                              exit_policy_for_version, validate_plan_policy)
 
 
@@ -278,7 +279,7 @@ def arm_candidates(
         from entry_timing import (make_plan, ENTRY_PLAN_VERSION, CURRENT_ENTRY_PLAN_VERSION,
                                   REVISED_PLAN_VERSIONS, TIMING_VERSION)
         if 'ema20_slope_atr' in source:
-            version = (CURRENT_ENTRY_PLAN_VERSION if strategy in {'2.11.0', CURRENT_STRATEGY_VERSION} else
+            version = (CURRENT_ENTRY_PLAN_VERSION if strategy == '2.11.0' or strategy in ONE_R_STRATEGY_VERSIONS else
                        ENTRY_PLAN_VERSION if strategy == '2.10.0' else TIMING_VERSION)
             candidate['timing_plan'] = make_plan(source, int(armed_time.timestamp()*1000), timing_version=version)
             if version in REVISED_PLAN_VERSIONS:
@@ -665,6 +666,23 @@ def watch_pending(
                               commit_path=commit_path, payload=payload, implementation=implementation)
 
 
+def _expirable_snapshots(ledger):
+    """Skip immutable terminal/entered states without decoding them or calling Rust."""
+    try:
+        return ledger.execute("""
+            SELECT payload FROM lifecycle_signals
+            WHERE CASE WHEN json_valid(payload) THEN
+                COALESCE(json_extract(payload, '$.signal_state'), 'WATCH')
+                    NOT IN ('EXPIRED', 'INVALIDATED', 'CLOSED')
+                AND COALESCE(json_extract(payload, '$.entry_state'), 'WAIT') != 'ENTERED'
+            ELSE 1 END
+        """).fetchall()
+    except sqlite3.OperationalError as exc:
+        if 'no such function: json_' not in str(exc):
+            raise
+        return ledger.execute('SELECT payload FROM lifecycle_signals').fetchall()
+
+
 def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path, payload, implementation):
     """Refresh pending candidates and write an atomic READY output."""
     if payload is None:
@@ -691,7 +709,7 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
     exists = ledger.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lifecycle_signals'").fetchone()
     if exists:
         # Also close the clock lifecycle of signals replaced by a newer scan.
-        for saved in ledger.execute('SELECT payload FROM lifecycle_signals').fetchall():
+        for saved in _expirable_snapshots(ledger):
             prior = from_mapping(json.loads(saved[0]))
             expired = expire(prior, at=now)
             if expired != prior:
@@ -878,7 +896,6 @@ def main() -> int:
                 'candidates': [row for row in result.get('candidates', []) if row.get('status') == 'READY'],
             })
             refresh_commit_marker(args.commit, args.state)
-            build_report(research_db, args.state.parent / 'entry_research_report.json')
             atomic_write_json(args.monitor_result or args.state.parent / 'execution_monitor_result.json', {
                 'invocation_id': args.monitor_execution_id,
                 'started_utc': iso_utc(started), 'completed_utc': iso_utc(utc_now()),
@@ -889,7 +906,19 @@ def main() -> int:
         return 2
     print(json.dumps({"status": result.get("status"), "ready_count": result.get("ready_count", 0)}, ensure_ascii=False))
     from entry_timing import notify_changes
-    notify_changes(args.state.parent, result)
+    try:
+        notify_changes(args.state.parent, result)
+    except PipelineBusyError:
+        return 2  # Let monitor recovery refresh evidence before the next attempt.
+    # The report can be rebuilt from the immutable observations on the next
+    # tick. Its failure must not repeat a successful market check or delivery.
+    try:
+        with exclusive_lock(args.state.parent / '.entry_research_report.lock'):
+            build_report(research_db, args.state.parent / 'entry_research_report.json')
+    except PipelineBusyError:
+        logging.info('Entry research report already in progress')
+    except Exception:
+        logging.exception('Entry research report deferred until next monitor tick')
     return 3 if result['monitoring']['failed_count'] else 0
 if __name__ == "__main__":
     raise SystemExit(main())

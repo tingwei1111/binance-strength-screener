@@ -338,27 +338,32 @@ def _trigger_v3_python(plan, candles, now_ms, mode):
 
 def notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
     """Notify first checks, state transitions, and hourly pending reminders."""
-    from pipeline_utils import exclusive_lock, PipelineBusyError
-    try:
-        with exclusive_lock(directory / '.timing_notifications.lock'):
-            _notify_changes(directory, payload)
-    except PipelineBusyError:
-        return
+    from pipeline_utils import exclusive_lock
+    # Let the monitor distinguish contention from a successful delivery.
+    with exclusive_lock(directory / '.timing_notifications.lock'):
+        _notify_changes(directory, payload)
 
 
 def notification_verdict(row: Mapping[str, Any], *, observed_at=None,
                          source_matches: bool = False) -> tuple[str, str]:
     """A clear verdict, with positive wording gated by current execution evidence."""
+    _, title, reason = _notification_decision(row, observed_at=observed_at, source_matches=source_matches)
+    return title, reason
+
+
+def _notification_decision(row: Mapping[str, Any], *, observed_at,
+                           source_matches: bool) -> tuple[str, str, str]:
+    """Stable delivery code and the exact verdict shown to the reader."""
     from datetime import datetime, timezone
     from strategy_diagnostics import _entry_screening_status
     now = observed_at or datetime.now(timezone.utc)
     category, code, reason = _entry_screening_status(row, same_run=source_matches, now=now)
     if category == 'observing':
-        return '🔎 結論：僅觀察，本輪沒有進場計畫', reason
+        return 'OBSERVING', '🔎 結論：僅觀察，本輪沒有進場計畫', reason
     if row.get('status') in {'EXPIRED', 'REJECTED'} or code in {'EXPIRED', 'TERMINAL_PLAN'}:
-        return '⛔ 結論：本輪計畫取消', reason if code != 'SOURCE_MISMATCH' else '計畫已失效或到期。'
+        return 'CANCELLED', '⛔ 結論：本輪計畫取消', reason if code != 'SOURCE_MISMATCH' else '計畫已失效或到期。'
     if row.get('status') == 'ENTERED' or code == 'ALREADY_CONFIRMED':
-        return '⛔ 結論：本輪已確認，不是新的進場訊號', '本輪訊號已處理，不重複判作新機會。'
+        return 'ENTERED', '⛔ 結論：本輪已確認，不是新的進場訊號', '本輪訊號已處理，不重複判作新機會。'
     if category == 'ready':
         timing = row.get('timing_trigger') or {}
         fill = number(row.get('simulated_entry_price'))
@@ -368,7 +373,7 @@ def notification_verdict(row: Mapping[str, Any], *, observed_at=None,
         elif fill is None or low is None or high is None or not low <= fill <= high:
             reason = '實際成交估價未通過計畫區間檢查。'
         else:
-            return '✅ 結論：符合進場條件（檢查當下）', '價位、15m 確認及現行風控均已通過。'
+            return 'READY', '✅ 結論：符合進場條件（檢查當下）', '價位、15m 確認及現行風控均已通過。'
     if code == 'WAIT_PULLBACK_PIVOT_BREAK' and number((row.get('timing_trigger') or {}).get('trigger_price')) is None:
         reason = '局部高點尚未形成，突破與回測尚未完成。'
     # A confirmed pattern can remain true after price has left the locked zone.
@@ -382,24 +387,29 @@ def notification_verdict(row: Mapping[str, Any], *, observed_at=None,
             price = number(row.get(field))
             if price is not None and low is not None and high is not None:
                 if price > high:
-                    return ('🟠 結論：目前價位不符合，等待回到區間',
+                    return ('ABOVE_ZONE', '🟠 結論：目前價位不符合，等待回到區間',
                             f'{name} {display_price(price)} 高於進場上限 {display_price(high)}；本次不可沿用先前的符合通知進場。')
                 if price < low:
-                    return ('⏳ 結論：目前價位不符合，等待重新確認',
+                    return ('BELOW_ZONE', '⏳ 結論：目前價位不符合，等待重新確認',
                             f'{name} {display_price(price)} 低於進場下限 {display_price(low)}；價格較低不代表條件已通過。')
-    return '⏳ 結論：等待，尚未符合進場條件', reason
+    return 'WAIT', '⏳ 結論：等待，尚未符合進場條件', reason
 
 
 def format_timing_notification(row: Mapping[str, Any], *, reminder: bool = False,
                                observed_at=None, source_matches: bool = False) -> str:
     """Readable plan facts for manual review, without upgrading trigger readiness."""
+    decision = _notification_decision(row, observed_at=observed_at, source_matches=source_matches)
+    return _format_timing_decision(row, decision, reminder=reminder)
+
+
+def _format_timing_decision(row: Mapping[str, Any], decision: tuple[str, str, str], *,
+                            reminder: bool) -> str:
     import html
     from telegram_delivery import display_price, local_time
     timing = row.get('timing_trigger') or {}
     reason = timing.get('reason')
     status = row.get('status')
-    verdict, verdict_reason = notification_verdict(
-        row, observed_at=observed_at, source_matches=source_matches)
+    verdict_code, verdict, verdict_reason = decision
     labels = {
         'WAIT_PREPARATION': '型態未就緒', 'WAIT_FRESH_15M': '等待更新行情',
         'MISSING_15M_BAR': '行情資料不完整', 'WAIT_BOX_BREAKOUT': '等待放量突破',
@@ -425,7 +435,7 @@ def format_timing_notification(row: Mapping[str, Any], *, reminder: bool = False
                  and reason == 'PULLBACK_RETEST_CONFIRMED' else '價格高於計畫區間，尚不符合進場')
     if not row.get('last_checked_utc'):
         label = '尚待首次檢查'
-    elif status == 'READY' and not verdict.startswith('✅'):
+    elif status == 'READY' and verdict_code != 'READY':
         label = '確認資料或風控尚未通過重新核對'
     escape = lambda value: html.escape(str(value))
     lines = [f"<b>{escape(row['symbol'])}｜{escape(verdict)}</b>",
@@ -468,7 +478,7 @@ def format_timing_notification(row: Mapping[str, Any], *, reminder: bool = False
     recorded_version = row_strategy_version(row)
     if recorded_version:
         lines.append('計畫版本：V' + escape(recorded_version) + '（依建立時規則）')
-    lines.extend(policy_notification_lines(row, ready=verdict.startswith('✅')))
+    lines.extend(policy_notification_lines(row, ready=verdict_code == 'READY'))
     if status in {'REJECTED', 'EXPIRED'}:
         next_step = '本輪停止等待進場，等待新的 4H 計畫。'
     elif status == 'READY':
@@ -560,8 +570,11 @@ def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
     from telegram_delivery import TelegramClient, read_config
     path = directory / 'timing_notification_state.json'
     previous = json.loads(path.read_text()) if path.exists() else {}
-    now = datetime.now(timezone.utc)
-    for row in payload.get('candidates', []):
+    client = None
+    send_failure = None
+    # Check time-sensitive quotes before non-urgent reminders. A slow send
+    # must not lend its timestamp to the next candidate.
+    for row in sorted(payload.get('candidates', []), key=lambda item: item.get('status') != 'READY'):
         if not row.get('timing_plan') or not row.get('last_checked_utc'):
             continue
         key = row['plan_id']
@@ -575,25 +588,51 @@ def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
         # Older records did not track the price: migrate quietly if it is absent.
         old_state = old.get('state') if isinstance(old, dict) else old
         if isinstance(old_state, list) and len(old_state) in {2, 3}:
-            changed = old_state != current[:len(old_state)] or current[3] is not None
+            state_changed = old_state != current[:len(old_state)] or current[3] is not None
         else:
-            changed = old_state != current
+            state_changed = old_state != current
         last_sent = old.get('sent_at') if isinstance(old, dict) else None
+        old_code = old.get('verdict_code') if isinstance(old, dict) else None
+        source_matches = bool(payload.get('execution_id') and payload.get('signal_bar_close_utc')
+                              and row.get('signal_bar_close_utc') == payload['signal_bar_close_utc'])
+        now = datetime.now(timezone.utc)
+        decision = _notification_decision(row, observed_at=now, source_matches=source_matches)
+        # A legacy READY receipt cannot establish that a fresh, positive
+        # verdict was actually delivered. Reconfirm it once on a fresh quote.
+        changed = state_changed or (old_code != decision[0] if old_code else decision[0] == 'READY')
         due = bool(last_sent and row['status'] == 'PENDING'
                    and (now - parse_utc(last_sent)).total_seconds() >= 3600)
         if not changed and not due:
-            if not isinstance(old, dict) or old_state != current:
-                previous[key] = {'state': current, 'sent_at': last_sent or now.isoformat()}
+            if old_state != current or not old_code:
+                previous[key] = {'state': current, 'verdict_code': decision[0],
+                                 'sent_at': last_sent or now.isoformat()}
                 atomic_write_json(path, previous)
             continue
-        config = read_config(directory.parent / '.telegram_config.json')
-        TelegramClient(config['bot_token']).send_html(
-            config['chat_id'], format_timing_notification(
-                row, reminder=not changed,
-                source_matches=bool(payload.get('execution_id') and payload.get('signal_bar_close_utc')
-                                    and row.get('signal_bar_close_utc') == payload['signal_bar_close_utc'])))
-        previous[key] = {'state': current, 'sent_at': now.isoformat()}
+        if client is None:
+            config = read_config(directory.parent / '.telegram_config.json')
+            client = TelegramClient(config['bot_token'])
+        # A new scan or a more recent watcher may have replaced this payload
+        # while we were waiting for Telegram. Never replay an old snapshot.
+        live_path = directory / 'pending_execution.json'
+        if payload.get('checked_utc') and live_path.exists():
+            live = json.loads(live_path.read_text())
+            if any(live.get(k) != payload.get(k) for k in ('execution_id', 'checked_utc', 'signal_bar_close_utc')):
+                break
+        now = datetime.now(timezone.utc)
+        decision = _notification_decision(row, observed_at=now, source_matches=source_matches)
+        if not state_changed and not due and decision[0] == old_code:
+            continue
+        try:
+            client.send_html(config['chat_id'], _format_timing_decision(row, decision, reminder=not changed))
+        except Exception as exc:
+            # Keep the old receipt. Retry with new evidence via the monitor.
+            send_failure = exc
+            continue
+        previous[key] = {'state': current, 'verdict_code': decision[0],
+                         'sent_at': datetime.now(timezone.utc).isoformat()}
         atomic_write_json(path, previous)
+    if send_failure is not None:
+        raise send_failure
 
 
 def make_plan(row: Mapping[str, Any], start_ms: int, *, timing_version: str = TIMING_VERSION) -> dict[str, Any]:

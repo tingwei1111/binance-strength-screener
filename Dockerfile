@@ -19,7 +19,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY rust/strategy_core ./rust/strategy_core
-COPY strategy_core.py pipeline_utils.py ./
+COPY strategy_core.py pipeline_utils.py strategy_policy.py ./
 COPY scripts/build_rust_core.py ./scripts/build_rust_core.py
 RUN python scripts/build_rust_core.py
 

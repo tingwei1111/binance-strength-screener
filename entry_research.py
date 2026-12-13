@@ -103,6 +103,23 @@ def record_observations(database: Path, payload: Mapping[str, Any]) -> None:
                        (canonical_sha256([signal_id, at, row.get('observation_phase', 'decision')]), signal_id, at, json.dumps(row)))
 
 
+def _ready_events(db):
+    """Sort only the matching keys and timestamps, not the full historical payloads."""
+    try:
+        rows = db.execute("""
+            SELECT signal_id, at FROM entry_observations
+            WHERE json_extract(payload, '$.status') = 'READY'
+            ORDER BY at, rowid
+        """)
+    except sqlite3.OperationalError as exc:
+        if 'no such function: json_' not in str(exc) and 'malformed JSON' not in str(exc):
+            raise
+        rows = ((key, at) for key, at, payload in db.execute(
+            'SELECT signal_id, at, payload FROM entry_observations ORDER BY at,rowid')
+            if json.loads(payload).get('status') == 'READY')
+    yield from rows
+
+
 def build_report(database: Path, output: Path, *, observed_at: datetime | None = None) -> None:
     """Report observed diagnostics; no fabricated fill probability or forward IC."""
     now = observed_at or datetime.now(timezone.utc)
@@ -114,11 +131,12 @@ def build_report(database: Path, output: Path, *, observed_at: datetime | None =
         db.execute('BEGIN')
         observation_count = db.execute('SELECT COUNT(*) FROM entry_observations').fetchone()[0]
         rows = db.execute('''
-            SELECT signal_id, at, payload FROM entry_observations AS observation
-            WHERE rowid = (
-                SELECT rowid FROM entry_observations AS latest
-                WHERE latest.signal_id = observation.signal_id
-                ORDER BY at DESC, rowid DESC LIMIT 1
+            SELECT signal_id, at, payload FROM entry_observations
+            WHERE rowid IN (
+                SELECT (SELECT rowid FROM entry_observations AS latest
+                        WHERE latest.signal_id = ids.signal_id
+                        ORDER BY at DESC, rowid DESC LIMIT 1)
+                FROM (SELECT DISTINCT signal_id FROM entry_observations) AS ids
             )
             ORDER BY at, rowid
         ''')
@@ -129,9 +147,7 @@ def build_report(database: Path, output: Path, *, observed_at: datetime | None =
         saved = ({key: json.loads(value) for key, value in db.execute('SELECT signal_id,payload FROM lifecycle_signals')}
                  if has_lifecycle else {})
         ever_ready: dict[str, dict[str, Any]] = {}
-        for key, at, payload in db.execute('SELECT signal_id,at,payload FROM entry_observations ORDER BY at,rowid'):
-            if json.loads(payload).get('status') != 'READY':
-                continue
+        for key, at in _ready_events(db):
             record = ever_ready.setdefault(key, {'signal_id': key, 'first_observed_at': at,
                                                  'last_observed_at': at, 'observation_count': 0})
             record['last_observed_at'] = at

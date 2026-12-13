@@ -70,7 +70,7 @@ class StrategyPolicyTests(unittest.TestCase):
     def test_ready_notification_includes_1r_and_scope(self):
         row = self.row()
         apply_exit_plan(row)
-        with patch('entry_timing.notification_verdict', return_value=('✅ 通過', '測試')):
+        with patch('entry_timing._notification_decision', return_value=('READY', '✅ 通過', '測試')):
             text = format_timing_notification(row)
         self.assertIn('1R 目標 <code>110</code>', text)
         self.assertIn('未扣成本', text)

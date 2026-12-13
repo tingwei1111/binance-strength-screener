@@ -22,7 +22,8 @@ from typing import Any, Mapping
 from pipeline_utils import (STRATEGY_VERSION, atomic_write_json, canonical_sha256,
                             exclusive_lock, parse_utc, PipelineBusyError)
 from strategy_research import (BAR_MS, HORIZON_MS, FEE_RATE, EXIT_SLIPPAGE,
-                               VARIANTS, eligible_observations, validate_path, funding_cost)
+                               VARIANTS, eligible_observations, validate_path, funding_cost,
+                               frozen_strength_rank, portfolio_order_key, uses_ranked_replay)
 from research_experiment import current_experiment, replay_contract, same_experiment
 import research_nav_cache as market_cache
 
@@ -84,7 +85,8 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
     """
     as_of_ms = as_of_ms//BAR_MS*BAR_MS
     rows = sorted((r for r in rows if float(r.get('entry_quality_score') or 0)>=minimum_score
-                   and entry_ms(r)<as_of_ms), key=lambda r:(entry_ms(r),str(r['candidate_id'])))
+                   and entry_ms(r)<as_of_ms),
+                  key=lambda r: portfolio_order_key(r, entry_ms(r), r['candidate_id']))
     distinct = {}
     for row in rows:
         distinct.setdefault(identity(row),row)  # repeated watcher receipts are not extra fills/funding
@@ -151,8 +153,14 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
     rejected = Counter()
     ticks = set(range(anchor_ms,as_of_ms+1,BAR_MS))
     order = {'funding':0,'exit':1,'entry':2}
+    # Entry events were inserted in portfolio_order_key order. A stable sort
+    # preserves it while keeping legacy funding and exit ordering unchanged.
+    def event_order(event):
+        kind, key, _ = event
+        return order[kind], '' if kind == 'entry' else str(paths[key]['row']['candidate_id'])
+
     for at in sorted(ticks | set(events)):
-        for kind,key,value in sorted(events.get(at,[]),key=lambda e:(order[e[0]],str(paths[e[1]]['row']['candidate_id']))):
+        for kind,key,value in sorted(events.get(at,[]),key=event_order):
             p = paths[key]
             if kind=='entry':
                 signal = str((p['row'].get('lifecycle') or {}).get('signal_id') or p['row']['candidate_id'])
@@ -174,6 +182,9 @@ def portfolio_nav(rows: list[dict[str, Any]], inputs: Mapping[str, dict[str, Any
                          **p['exit_contract'], 'target_price':p['target_price'],
                          'quantity':qty,'risk_usdt':qty*(p['entry']-p['stop']),
                          'notional_usdt':qty*p['entry'],'exit_ms':None,'execution_ambiguous':p['ambiguous']}
+                if uses_ranked_replay(p['row']):
+                    trade.update(strength_rank=frozen_strength_rank(p['row']),
+                                 candidate_id=p['row']['candidate_id'])
                 active[key]=trade
                 accepted.append(trade)
                 seen.add(signal)

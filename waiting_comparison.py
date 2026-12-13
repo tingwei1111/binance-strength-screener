@@ -69,6 +69,7 @@ def observe(directory: Path) -> dict[str, Any]:
     """
     from market_snapshot import fetch_json
     from pending_execution import futures_url
+    from strategy_research import frozen_strength_rank, uses_ranked_replay
     now = datetime.now(timezone.utc)
     ranking = json.loads((directory/'binance_strength_ranking.json').read_text())
     metadata = ranking['metadata']
@@ -100,6 +101,10 @@ def observe(directory: Path) -> dict[str, Any]:
             payload = dict(row, cohort_id=key, signal_bar_close_utc=signal, expires_ms=expires,
                            available_ms=int(now.timestamp()*1000), strategy_version=metadata['versions']['strategy_version'],
                            strategy_config_hash=metadata['versions']['strategy_config_hash'])
+            if uses_ranked_replay(payload):
+                # Freeze at initial publication. A later scan cannot change the
+                # priority of an already observed opportunity.
+                payload['strength_rank'] = frozen_strength_rank(row)
             payload['timing_plan'] = make_plan(row, payload['available_ms'])
             payload.update(experiment=experiment,experiment_id=experiment['experiment_id'],
                            experiment_provenance='published_config_and_current_timing_research_contract')
@@ -164,6 +169,32 @@ def observe(directory: Path) -> dict[str, Any]:
         db.close()
 
 
+def comparable_cohorts(cohorts: dict, entries: dict, done: dict, now_ms: int) -> tuple[set[str], dict | None]:
+    """Require complete labels across all branches before scoring a scan.
+
+    The per-run fetch budget can fill only an alphabetical prefix of a scan.
+    A partial scan must never let an unranked symbol take a stronger one's slot.
+    Older experiments keep their original per-symbol maturity rule.
+    """
+    from strategy_research import uses_ranked_replay
+    scans = {}
+    for key, row in sorted(cohorts.items(), key=lambda item: (item[1]['available_ms'], item[0])):
+        scan = ('scan', row.get('signal_bar_close_utc') or row['available_ms']) if uses_ranked_replay(row) else ('id', key)
+        scans.setdefault(scan, []).append(key)
+    mature = set()
+    for keys in scans.values():
+        for key in keys:
+            eligible_at = cohorts[key]['expires_ms'] + HORIZON_MS + BAR_MS
+            if eligible_at > now_ms or any(key+':'+m in entries and key+':'+m not in done for m in MODES):
+                return mature, {
+                    'cohort_id': key,
+                    'eligible_at': datetime.fromtimestamp(eligible_at/1000, timezone.utc).isoformat(),
+                    'reason': 'WAIT_COMMON_WINDOW' if eligible_at > now_ms else 'MATURE_LABEL_DATA_MISSING',
+                }
+        mature.update(keys)
+    return mature, None
+
+
 def report(directory: Path, *, offline: bool = False) -> dict[str, Any]:
     from strategy_research import replay, independently_select, statistics
     from research_store import fetch_futures_klines
@@ -213,18 +244,7 @@ def report(directory: Path, *, offline: bool = False) -> dict[str, Any]:
     selected, cohort_isolation = select_experiment([dict(v,_record_id=k) for k,v in cohorts.items()],
                                                    experiment,'timing',provenance=provenance)
     cohorts = {v.pop('_record_id'):v for v in selected}
-    # Score only fully observed windows (4h wait + 24h exit), all three branches
-    # must have completed labels or no entry. A late data fetch cannot select
-    # only the winners into a portfolio.
-    mature = set()
-    blocked_by = None
-    for k,c in sorted(cohorts.items(),key=lambda item:(item[1]['available_ms'],item[0])):
-        if c['expires_ms']+24*3600000+300000 > now.timestamp()*1000 or not all(
-                k+':'+m not in entries or k+':'+m in done for m in MODES):
-            blocked_by = {'cohort_id':k,'eligible_at':datetime.fromtimestamp((c['expires_ms']+HORIZON_MS+BAR_MS)/1000,timezone.utc).isoformat(),
-                          'reason':'WAIT_COMMON_WINDOW' if c['expires_ms']+HORIZON_MS+BAR_MS>now.timestamp()*1000 else 'MATURE_LABEL_DATA_MISSING'}
-            break  # Do not jump over incomplete earlier opportunities.
-        mature.add(k)
+    mature, blocked_by = comparable_cohorts(cohorts, entries, done, int(now.timestamp()*1000))
     variants = {}
     windows = {}
     latest_reasons = {}

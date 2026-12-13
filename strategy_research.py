@@ -37,6 +37,40 @@ def timestamp(value: str) -> int:
     return int(parse_utc(value).timestamp() * 1000)
 
 
+def _recorded_version(row: Mapping[str, Any]) -> str | None:
+    """Use captured evidence even when the scanner has since changed versions."""
+    for source in (row.get('lifecycle'), row, row.get('experiment')):
+        if isinstance(source, Mapping) and source.get('strategy_version'):
+            return source['strategy_version']
+    return None
+
+
+def uses_ranked_replay(row: Mapping[str, Any]) -> bool:
+    parts = str(_recorded_version(row)).split('.')
+    return len(parts) == 3 and all(p.isdecimal() for p in parts) and tuple(map(int, parts)) >= (2, 13, 0)
+
+
+def frozen_strength_rank(row: Mapping[str, Any]) -> int | None:
+    """Only an observed positive integer can win a ranked slot."""
+    rank = row.get('strength_rank')
+    if isinstance(rank, str) and rank.isdecimal():
+        try:
+            rank = int(rank)
+        except ValueError:
+            return None
+    elif isinstance(rank, float) and rank.is_integer():
+        rank = int(rank)
+    return rank if type(rank) is int and rank > 0 else None
+
+
+def portfolio_order_key(row: Mapping[str, Any], at_ms: int, legacy_id: str) -> tuple:
+    """Apply the same time/rank/symbol/ID tie-break in both simulated ledgers."""
+    if not uses_ranked_replay(row):
+        return at_ms, math.inf, '', str(legacy_id)
+    return (at_ms, frozen_strength_rank(row) or math.inf, str(row['symbol']),
+            str(row.get('candidate_id') or legacy_id))
+
+
 def init_db(db: sqlite3.Connection) -> None:
     db.executescript('''
       CREATE TABLE IF NOT EXISTS replay_outcomes(
@@ -73,14 +107,18 @@ def validate_path(bars: list[dict[str, Any]], start_ms: int, end_ms: int) -> lis
 
 
 def excursions(bars: list[dict[str, Any]], entry_ms: int, exit_ms: int,
-               entry: float, exit_price: float, risk: float) -> dict[str, Any]:
+               entry: float, exit_price: float, risk: float, *,
+               intrabar_exit: bool = False) -> dict[str, Any]:
     """Exact full-bar extrema plus bounds for partial entry/exit candles.
 
     Extrema in partial candles may precede entry/follow exit; use an interval.
     This is complete OHLC coverage, not tick-exact MFE/MAE.
     """
     path = validate_path(bars, entry_ms, exit_ms)
-    inner = [b for b in path if int(b['open_time']) >= entry_ms and int(b['close_time']) < exit_ms]
+    # A STOP/TARGET is timestamped at the next boundary for accounting. Its
+    # candle can extend past the fill. A timed close does own the final candle.
+    held = path[:-1] if intrabar_exit else path
+    inner = [b for b in held if int(b['open_time']) >= entry_ms and int(b['close_time']) < exit_ms]
     high_low = max([entry, exit_price] + [float(b['high']) for b in inner])
     high_high = max([entry, exit_price] + [float(b['high']) for b in path])
     low_high = min([entry, exit_price] + [float(b['low']) for b in inner])
@@ -146,7 +184,12 @@ def replay(row: Mapping[str, Any], bars: list[dict[str, Any]], funding: list[dic
               'execution_ambiguous': ambiguous, **contract, 'target_price': target,
               'setup_category': row.get('setup_category') or row.get('trade_setup') or 'unknown',
               'population': 'captured executable observations; hypothetical exit policy'}
-    result.update(excursions(bars, entry_ms, exit_ms, entry, exit_price, risk))
+    ranked_replay = uses_ranked_replay(row)
+    if ranked_replay:
+        result.update(strength_rank=frozen_strength_rank(row), candidate_id=row['candidate_id'],
+                      strategy_version=_recorded_version(row))
+    result.update(excursions(bars, entry_ms, exit_ms, entry, exit_price, risk,
+                             intrabar_exit=ranked_replay and reason != 'TIME_24H'))
     source = attach_experiment(row, 'timing' if row.get('signal_origin') == 'waiting_comparison' else 'quality')
     if source.get('experiment_id'):
         result.update(experiment=source['experiment'], experiment_id=source['experiment_id'],
@@ -161,7 +204,7 @@ def independently_select(outcomes: list[dict[str, Any]], minimum_score: float) -
     an independent cash budget and portfolio, not a copy of baseline fills.
     """
     accepted, active, seen = [], [], set()
-    for row in sorted(outcomes, key=lambda r: (r['entry_ms'], r['signal_id'])):
+    for row in sorted(outcomes, key=lambda r: portfolio_order_key(r, r['entry_ms'], r['signal_id'])):
         if float(row.get('score') or 0) < minimum_score or row['signal_id'] in seen:
             continue
         active = [a for a in active if a['exit_ms'] > row['entry_ms']]

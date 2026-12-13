@@ -1,0 +1,23 @@
+name: Offline screener tests
+on:
+  push:
+    branches: ['codex/v2.13-v2.14-replay']
+  pull_request:
+    paths: ['**.py', 'rust/**', 'Dockerfile', 'requirements.txt', '.github/workflows/screener-tests.yml']
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the Linux Rust extension and runtime image
+        run: docker build --tag screener-check .
+      - name: Run all tests offline with native and Python backends
+        run: |
+          for backend in rust python; do
+            docker run --rm --network none -e STRATEGY_CORE_BACKEND="$backend" screener-check python -m unittest discover -s tests -q
+          done
