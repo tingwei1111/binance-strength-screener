@@ -25,6 +25,16 @@ class MatchedExitTests(unittest.TestCase):
     def event(self, bar_number, rate=.01):
         return dict(fundingTime=self.start + BAR_MS * bar_number, markPrice=100., fundingRate=rate)
 
+    def test_regular_and_special_funding_can_settle_at_the_same_instant(self):
+        sample = self.sample()
+        sample['funding'] = [dict(self.event(1), rateType='REGULAR'),
+                             dict(self.event(1, -.002), rateType='SPECIAL')]
+        result = compare_exits([sample])['trades'][0]['policies']['1R']
+        self.assertAlmostEqual(result['funding_r'], .08)
+        sample['funding'].append(sample['funding'][1])
+        with self.assertRaisesRegex(ValueError, 'DUPLICATE_FUNDING'):
+            compare_exits([sample])
+
     def test_legacy_one_r_parity_and_no_input_mutation(self):
         for high, low, opening in [(110., 99., 100.), (103., 90., 100.),
                                    (100., 86., 87.), (111., 89., 100.), (101., 99., 100.)]:

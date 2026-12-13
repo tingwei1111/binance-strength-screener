@@ -75,9 +75,11 @@ def _inputs(sample: dict) -> tuple:
     seen.clear()
     for event in funding:
         at = _ms(event['fundingTime'])
-        if at in seen or _number(event['markPrice']) <= 0:
+        # A regular and a special funding event may settle at the same instant.
+        kind = event.get('rateType', 'REGULAR')
+        if kind not in ('REGULAR', 'SPECIAL') or (at, kind) in seen or _number(event['markPrice']) <= 0:
             raise ValueError('INVALID_OR_DUPLICATE_FUNDING')
-        seen.add(at)
+        seen.add((at, kind))
         _number(event['fundingRate'])
     return signal, start, entry, stop, path, funding
 

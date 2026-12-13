@@ -17,9 +17,8 @@ if __package__ in (None, ''):
 
 from exit_comparison import MODEL, STRESS_MODEL, compare_exits
 from pipeline_utils import atomic_write_json, canonical_sha256
-from research_experiment import attach_experiment, replay_contract, same_experiment
-from strategy_policy import ONE_R_STRATEGY_VERSIONS, row_strategy_version
-from strategy_research import BAR_MS, HORIZON_MS, replay, timestamp
+from research_experiment import bind_legacy_outcome, replay_contract, same_experiment
+from strategy_research import BAR_MS, HORIZON_MS, first_ready_quotes, replay
 
 
 def readonly(path: Path):
@@ -31,42 +30,15 @@ def readonly(path: Path):
 
 def first_ready(db, cutoff):
     """Freeze the first READY before looking at outcome availability or P&L."""
-    counts = Counter()
-    first = {}
     # The scheduler can run before any candidate has created the ledger.
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_observations'").fetchone():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
                       "AND name NOT IN ('lifecycle_signals', 'lifecycle_events')").fetchone():
             raise ValueError('MISSING_OBSERVATIONS_TABLE')
-        return first, Counter(unique_signals=0)
-    for (payload,) in db.execute('SELECT payload FROM entry_observations ORDER BY at, rowid'):
-        row = json.loads(payload)
-        if row.get('status') != 'READY' or row.get('observation_phase') == 'allocation':
-            continue
-        counts['ready_snapshots'] += 1
-        if row_strategy_version(row) not in ONE_R_STRATEGY_VERSIONS:
-            counts['other_policy'] += 1
-            continue
-        if not all(row.get(field) is True for field in (
-            'execution_ready', 'execution_quote_valid', 'entry_15m_confirmed', 'entry_policy_allowed'
-        )) or row.get('experiment_quarantine'):
-            counts['quarantined'] += 1
-            continue
-        row = attach_experiment(row)
-        if (row.get('experiment_quarantine') or row['experiment']['timing_version'] != 'timing-v3'
-                or not row['experiment']['execution_model'].startswith('perpetual-quantity-depth-v2+')):
-            counts['quarantined'] += 1
-            continue
-        start = timestamp(row['quote_observed_utc'])
-        if start > cutoff:
-            counts['after_cutoff'] += 1
-            continue
-        signal = (row.get('lifecycle') or {}).get('signal_id') or row['candidate_id']
-        key = row['experiment_id'], signal
-        if key not in first or start < first[key][0]:
-            first[key] = (start, row)
-    counts['unique_signals'] = len(first)
-    return first, counts
+        return {}, Counter(unique_signals=0)
+    rows = (json.loads(payload) for (payload,) in db.execute(
+        'SELECT payload FROM entry_observations ORDER BY at, rowid'))
+    return first_ready_quotes(rows, cutoff)
 
 
 def captured_sample(db, row, start, cutoff):
@@ -75,12 +47,22 @@ def captured_sample(db, row, start, cutoff):
     outcome_id = canonical_sha256([contract['model_version'], row['experiment_id'],
                                    row['candidate_id'], start])
     found = db.execute('SELECT payload FROM replay_outcomes WHERE id=?', (outcome_id,)).fetchone()
-    if not found:
-        return None
-    outcome = json.loads(found[0])
+    if found:
+        outcome = json.loads(found[0])
+    else:
+        # Older immutable ledgers keyed outcomes without an experiment ID.
+        legacy = canonical_sha256([contract['model_version'], row['candidate_id'], start])
+        found = db.execute('SELECT payload FROM replay_outcomes WHERE id=?', (legacy,)).fetchone()
+        if not found:
+            return None
+        outcome = bind_legacy_outcome(json.loads(found[0]), row)
+        if not same_experiment(outcome, row):
+            return None
     if not same_experiment(outcome, row):
         raise ValueError('OUTCOME_EXPERIMENT_MISMATCH')
-    digest = outcome['input_digest']
+    digest = outcome.get('input_digest')
+    if not digest:
+        return None
     source = db.execute('SELECT symbol,payload FROM research_inputs WHERE id=?', (digest,)).fetchone()
     if not source:
         return None

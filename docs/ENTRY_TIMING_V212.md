@@ -10,6 +10,10 @@
 - 新計畫保存 `exit_policy`，READY 另外保存報價對應的 `trade_exit_plan`；未通過新進場資格時不顯示可執行目標。政策與計畫 TTL/rollover 標記矛盾時拒絕。
 - 新研究使用 `forward-replay-3-1r`，舊策略維持 `forward-replay-2` 與原 2R。歷史資料不改寫、不把 2R 績效標為 1R；quality 和 timing 各自保存 experiment 身分。
 
+## 15 分鐘 Telegram 通知（2026-12-12 更新）
+
+每個計畫首次檢查會通知一次，之後在等待階段、突破參考價、已鎖定的進場區或進場資格改變時更新。等待期間每 15 分鐘照常檢查，同一狀態不再每小時重送。回測進場區建立前，價格在首次觀察區內外來回只記入監控紀錄。資料或風控阻擋狀態改變、轉為 READY、撤回 READY 或計畫失效時仍會通知。
+
 ## 啟用邊界
 
 服務重啟後，下一次 4H 掃描建立 V2.12.0 新計畫。已發布的舊計畫按自身版本追蹤至原期限；不重新標記、不重送已封存報告，也不清除通知去重紀錄。`data/scheduler_status.json.runtime_strategy` 記錄此次啟動載入的版本、原始碼指紋及新計畫政策；這與 `data/data_commit.json.versions` 的目前已發布版本分開。

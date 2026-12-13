@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import sqlite3
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,12 +14,45 @@ from typing import Any
 from entry_timing import make_plan, trigger, TIMING_VERSION
 from pipeline_utils import atomic_write_json, parse_utc, exclusive_lock, PipelineBusyError, canonical_sha256, STRATEGY_VERSION
 from research_experiment import (attach_experiment, bind_legacy_outcome, current_experiment,
-    load_config_provenance, select_experiment, same_experiment)
+    load_config_provenance, make_experiment, observation_experiment, replay_model_for_version,
+    select_experiment, same_experiment)
 
 MODES = ('IMMEDIATE', 'PULLBACK', 'BREAKOUT')
 MAX_FETCH_ITEMS = 30
 BAR_MS = 300000
 HORIZON_MS = 86400000
+PREVIOUS_VERSION = '2.12.0'
+
+
+def _timing_experiment(versions: dict) -> dict | None:
+    """Resolve the frozen board's contract without rereading a newer ranking."""
+    version, config = versions.get('strategy_version'), versions.get('strategy_config_hash')
+    if not config:
+        return None
+    if version == STRATEGY_VERSION:
+        return current_experiment(family='timing', config_hash=config)
+    if version == PREVIOUS_VERSION:
+        from strategy_research import FEE_RATE, EXIT_SLIPPAGE
+        if TIMING_VERSION != 'timing-v1' or FEE_RATE != .0005 or EXIT_SLIPPAGE != .0015:
+            return None
+        return make_experiment(family='timing', strategy_version=version, config_hash=config,
+            timing_version=TIMING_VERSION, execution_model='observed-ask-impact15-v1+' + replay_model_for_version(version))
+    return None
+
+
+def _prior_entry(key: str, row: dict) -> bool:
+    """Only settle recorded timing entries with the original replay and cost model."""
+    if (row.get('strategy_version') != PREVIOUS_VERSION or row.get('experiment_quarantine')
+            or row.get('signal_origin') != 'waiting_comparison' or row.get('mode') not in MODES
+            or row.get('entry_slippage_assumption_bps') != 15 or not row.get('experiment_id')
+            or key != f"{row.get('cohort_id')}:{row['mode']}"):
+        return False
+    expected = _timing_experiment(row)
+    try:
+        maturity_ms(row)
+        return expected is not None and observation_experiment(row, 'timing') == expected
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        return False
 
 
 def maturity_ms(entry: dict[str, Any]) -> int:
@@ -60,7 +94,24 @@ def connect(path: Path) -> sqlite3.Connection:
     return db
 
 
+def _refresh_directions(directory: Path, **inputs) -> None:
+    # A direction-report failure must not discard this experiment's observations.
+    try:
+        from top50_direction_monitor import refresh_direction_monitor
+        refresh_direction_monitor(directory, **inputs)
+    except Exception:
+        logging.exception('Could not update the Top50 direction report')
+
+
 def observe(directory: Path) -> dict[str, Any]:
+    direction_inputs = {'bars_by_symbol': {}}
+    try:
+        return _observe_timing(directory, direction_inputs)
+    finally:
+        _refresh_directions(directory, **direction_inputs)
+
+
+def _observe_timing(directory: Path, direction_inputs: dict) -> dict[str, Any]:
     """Freeze a common Top50 cohort and record first actually observed entries.
 
     IMMEDIATE means the first fresh quote after report publication, not a
@@ -73,11 +124,14 @@ def observe(directory: Path) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     ranking = json.loads((directory/'binance_strength_ranking.json').read_text())
     metadata = ranking['metadata']
-    experiment = current_experiment(directory, 'timing')
+    direction_inputs.update(expected_id=metadata.get('execution_id', ''), observed_at=now)
+    experiment = _timing_experiment(metadata.get('versions') or {})
     if not experiment:
+        direction_inputs['bars_by_symbol'] = None
         return {'status':'waiting_for_experiment_identity'}
     provenance = load_config_provenance(directory)
     if any('ema20_slope_atr' not in row for row in ranking['ranking'][:50]):
+        direction_inputs['bars_by_symbol'] = None
         return {'status':'waiting_for_versioned_scan'}
     signal = metadata['signal_bar_close_utc']
     expires = parse_utc(signal).timestamp()*1000 + 4*3600000
@@ -122,8 +176,10 @@ def observe(directory: Path) -> dict[str, Any]:
                 return row['symbol'], fetch_json(futures_url('/fapi/v1/klines',symbol=row['symbol'],interval='15m',limit=40))
             except Exception:
                 return row['symbol'], None
+        candles_as_of = datetime.now(timezone.utc)
         with ThreadPoolExecutor(max_workers=4) as pool:
             bars = dict(pool.map(candles, cohorts))
+        direction_inputs.update(bars_by_symbol=bars, observed_at=candles_as_of)
         quotes = {q['symbol']:q for q in fetch_json(futures_url('/fapi/v1/ticker/bookTicker'))}
         now = datetime.now(timezone.utc)
         added = 0
@@ -209,15 +265,26 @@ def report(directory: Path, *, offline: bool = False) -> dict[str, Any]:
     provenance = load_config_provenance(directory)
     selected, isolation = select_experiment([dict(v,_record_id=k) for k,v in entries.items()],
                                             experiment,'timing',provenance=provenance)
+    # Previous-version labels remain in the immutable archive only. Give the
+    # current comparison first use of the existing, shared request budget.
+    prior = {k:v for k,v in entries.items() if k not in done and _prior_entry(k, v)}
     entries = {v.pop('_record_id'):v for v in selected}
     done = {k:bind_legacy_outcome(v,entries[k]) for k,v in done.items() if k in entries}
     done = {k:v for k,v in done.items() if same_experiment(v,entries[k])}
     requests = 0
+    prior_stats = {'strategy_version': PREVIOUS_VERSION, 'attempted': 0, 'completed': 0, 'errors': {}}
     sequence = db.execute('SELECT COALESCE(MAX(last_attempt),0) FROM work_queue').fetchone()[0]
-    for key in ([] if offline else queued_jobs(db,entries,done,int(now.timestamp()*1000))[:MAX_FETCH_ITEMS]):
-        entry = entries[key]
+    now_ms = int(now.timestamp()*1000)
+    jobs = [] if offline else queued_jobs(db, entries, done, now_ms)
+    if prior and not offline and len(jobs) < MAX_FETCH_ITEMS:
+        jobs.extend(queued_jobs(db, prior, {}, now_ms))
+    for key in jobs[:MAX_FETCH_ITEMS]:
+        entry = prior[key] if key in prior else entries[key]
         start = int(parse_utc(entry['quote_observed_utc']).timestamp()*1000)
-        requests += 1
+        if key in prior:
+            prior_stats['attempted'] += 1
+        else:
+            requests += 1
         sequence += 1
         with db:
             db.execute('INSERT INTO work_queue VALUES(?,?) ON CONFLICT(id) DO UPDATE SET last_attempt=excluded.last_attempt',(key,sequence))
@@ -235,10 +302,14 @@ def report(directory: Path, *, offline: bool = False) -> dict[str, Any]:
             outcome = replay(entry,bars,normalized,int(now.timestamp()*1000))
             outcome.update(mode=entry['mode'], cohort_id=entry['cohort_id'],market_input_digest=digest)
             db.execute('INSERT INTO outcomes VALUES(?,?)',(key,json.dumps(outcome)))
-            done[key] = outcome
+            if key in prior:
+                prior_stats['completed'] += 1
+            else:
+                done[key] = outcome
         except Exception as exc:
             error = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
-            errors[error] = errors.get(error,0)+1
+            failures = prior_stats['errors'] if key in prior else errors
+            failures[error] = failures.get(error,0)+1
     db.commit()
     cohorts = {k:json.loads(v) for k,v in db.execute('SELECT id,payload FROM cohorts')}
     selected, cohort_isolation = select_experiment([dict(v,_record_id=k) for k,v in cohorts.items()],
@@ -291,6 +362,7 @@ def report(directory: Path, *, offline: bool = False) -> dict[str, Any]:
                'progress':progress(entries,done,int(now.timestamp()*1000),attempted=requests,errors=sum(errors.values())),
                'comparison_blocker':blocked_by,'schema_version':2,
                'strategy_version':STRATEGY_VERSION,'all_history_counts':history_counts,
+               'prior_settlement':prior_stats,
                'experiment':experiment,'experiment_id':experiment['experiment_id'] if experiment else None,
                'experiment_isolation':isolation,'cohort_isolation':cohort_isolation,
                'validation_protocol':'30 initial development days; frozen rules, following nonoverlapping 7-day test windows; no tuning on test windows',
@@ -331,3 +403,10 @@ if __name__ == '__main__':
             print(json.dumps({k:v for k,v in result.items() if k in ('status','cohorts','entries','new_entries','completed_outcomes')}))
     except PipelineBusyError:
         print('{"status":"busy"}')
+        if args.observe:
+            # An unrelated timing-label job can own this lock for several minutes.
+            _refresh_directions(args.directory)
+    finally:
+        if args.observe and not args.offline:
+            from top50_forward_studies import launch_studies
+            launch_studies(args.directory, 'scheduled_15m')

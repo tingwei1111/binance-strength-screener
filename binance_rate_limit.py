@@ -1,4 +1,4 @@
-"""Cross-process public-API cooldown, request budgets, and concurrency leases.
+"""Cross-process Binance API cooldown, request budgets, and concurrency leases.
 
 Only api.binance.com and fapi.binance.com participate. The default state is
 project-local but independent of the caller's working directory. All local
@@ -7,6 +7,7 @@ processes using that state path respect the same per-host retry deadline.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -290,11 +291,20 @@ def _prune_budget(entry: dict, now: float) -> None:
 
 
 def request_cost(url: str) -> tuple[int, str, str]:
-    """Conservative public endpoint weights; unknown endpoints cost 50.
+    """Conservative endpoint IP weights; unknown endpoints still cost 50.
 
     Futures funding endpoints share a 500/5m IP cap. Statistics/OI endpoints
     share the stricter local family cap, even when upstream counts separately.
     https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info
+    USD-M private endpoint weights checked 2026-10-29 against:
+    https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account
+    https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade
+
+    This interface deliberately does not receive authentication or HTTP method.
+    For /order and /algoOrder, charge the GET/DELETE maximum of 1 even though
+    POST has zero IP weight (its separate order-count limit still applies).
+    Missing symbol filters use the all-symbol maximum, including when a signed
+    client supplies only an unsigned path to keep secrets out of local state.
     """
     parsed = urlsplit(url)
     path = re.sub(r'[^A-Za-z0-9/_-]', '_', parsed.path)[:96]
@@ -318,7 +328,15 @@ def request_cost(url: str) -> tuple[int, str, str]:
                    '/fapi/v1/ticker/bookTicker': 2 if symbol else 5,
                    '/fapi/v1/ticker/price': 1 if symbol else 2,
                    '/fapi/v2/ticker/price': 1 if symbol else 2,
-                   '/fapi/v1/premiumIndex': 1 if symbol else 10}
+                   '/fapi/v1/premiumIndex': 1 if symbol else 10,
+                   '/fapi/v3/account': 5, '/fapi/v1/accountConfig': 5,
+                   '/fapi/v3/positionRisk': 5, '/fapi/v1/positionSide/dual': 30,
+                   '/fapi/v1/openOrders': 1 if symbol else 40,
+                   '/fapi/v1/openAlgoOrders': 1 if symbol else 40,
+                   '/fapi/v1/symbolConfig': 5, '/fapi/v1/leverageBracket': 1,
+                   '/fapi/v1/userTrades': 5, '/fapi/v1/income': 30,
+                   '/fapi/v1/leverage': 1, '/fapi/v1/marginType': 1,
+                   '/fapi/v1/order': 1, '/fapi/v1/algoOrder': 1}
         return weights.get(path, 50), '', path
     # Spot weights deliberately use all-symbol ceilings for array query forms.
     weights = {'/api/v3/time': 1, '/api/v3/ping': 1, '/api/v3/exchangeInfo': 20,
@@ -332,8 +350,21 @@ def request_cost(url: str) -> tuple[int, str, str]:
     return weights.get(path, 50), '', path
 
 
+_RESEARCH_CALLER = ContextVar('binance_research_caller', default=None)
+
+
+@contextmanager
+def research_request_scope(caller: str):
+    """Run nested same-thread market readers at research priority without changing the host process."""
+    token = _RESEARCH_CALLER.set(caller)
+    try:
+        yield
+    finally:
+        _RESEARCH_CALLER.reset(token)
+
+
 def _priority(value: str | None) -> str:
-    value = value or os.environ.get('BINANCE_REQUEST_PRIORITY', 'normal')
+    value = 'research' if _RESEARCH_CALLER.get() else (value or os.environ.get('BINANCE_REQUEST_PRIORITY', 'normal'))
     if value not in ('critical', 'normal', 'research'):
         raise RateLimitStateError('BINANCE_BUDGET_PRIORITY_INVALID')
     return value
@@ -404,7 +435,7 @@ def public_request(url: str, *, state_path: Path | str | None = None,
             raise RateLimitStateError('BINANCE_BUDGET_WAIT_CONFIGURATION_INVALID') from exc
     if not _finite_number(max_wait) or not 0 <= max_wait <= 300:
         raise RateLimitStateError('BINANCE_BUDGET_WAIT_CONFIGURATION_INVALID')
-    name = caller or os.environ.get('BINANCE_REQUEST_CALLER') or Path(sys.argv[0]).stem
+    name = _RESEARCH_CALLER.get() or caller or os.environ.get('BINANCE_REQUEST_CALLER') or Path(sys.argv[0]).stem
     name = re.sub(r'[^A-Za-z0-9_.-]', '_', name)[:48] or 'unknown'
     weight, family, endpoint = request_cost(url)
     path, token, deadline = _budget_path(state_path), uuid4().hex, monotonic() + max_wait

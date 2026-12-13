@@ -74,6 +74,29 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.send.call_count, 2)
         self.assertIn('✅ 結論', self.send.call_args.args[1])
 
+    def test_legacy_ready_expiring_while_loading_config_waits_for_a_fresh_quote(self):
+        self.observe(105, 16)
+        state = json.loads(self.receipt.read_text())
+        for value in state.values():
+            value.pop('verdict_code')
+        self.receipt.write_text(json.dumps(state))
+        decide = entry_timing._notification_decision
+
+        def delayed(row, *, observed_at, source_matches):
+            # The second check is performed just before sending.
+            if recheck.call_count == 2:
+                observed_at += timedelta(seconds=16)
+            return decide(row, observed_at=observed_at, source_matches=source_matches)
+
+        with patch.object(entry_timing, '_notification_decision', side_effect=delayed) as recheck:
+            self.observe(120, 1)
+        self.assertEqual(recheck.call_count, 2)
+        self.assertEqual(json.loads(self.receipt.read_text()), state)
+        self.send.assert_called_once()
+        self.observe(135, 1)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn('✅ 結論', self.send.call_args.args[1])
+
     def test_newer_scan_can_supersede_slow_notification(self):
         (self.directory / 'pending_execution.json').write_text(json.dumps({'execution_id': 'another-run'}))
         self.observe(105, 1)
@@ -124,6 +147,35 @@ class WatcherTests(unittest.TestCase):
                 self.assertLogs(level='ERROR'):
             self.assertEqual(watcher.main(), 0)
         self.assertEqual(events, ['sent', 'report'])
+
+    def test_ready_feed_and_leverage_capture_precede_alert_and_noncritical_reports(self):
+        events = []
+        row = {'candidate_id': 'test', 'symbol': 'TESTUSDT', 'status': 'READY'}
+        result = {'candidates': [row], 'checked_utc': datetime.now(timezone.utc).isoformat(),
+                  'monitoring': {'failed_count': 0}}
+
+        def publish(state, ready, commit):
+            self.assertEqual((state, ready, commit), (self.args.state, self.args.output, self.args.commit))
+            self.assertEqual(json.loads(ready.read_text())['candidates'], [row])
+            self.assertFalse(self.args.monitor_result.exists())
+            events.append('feed')
+
+        def record(name):
+            def run(*args, **kwargs):
+                with exclusive_lock(self.args.lock):
+                    self.assertTrue(self.args.monitor_result.exists())
+                    events.append(name)
+            return run
+
+        self.enterContext(patch.object(watcher, 'watch_pending', return_value=result))
+        self.enterContext(patch('execution_signals.publish_trade_signals', side_effect=publish))
+        capture = self.enterContext(patch('top50_leverage_study.refresh_leverage_study', side_effect=record('capture')))
+        self.enterContext(patch('entry_timing.notify_changes', side_effect=record('alert')))
+        self.enterContext(patch('top50_observability.write_observation_reports', side_effect=record('diagnostics')))
+        self.enterContext(patch('entry_research.build_report', side_effect=record('report')))
+        self.assertEqual(watcher.main(), 0)
+        capture.assert_called_once_with(self.root, capture_only=True)
+        self.assertEqual(events, ['feed', 'capture', 'alert', 'diagnostics', 'report'])
 
     def test_busy_delivery_triggers_recovery(self):
         with exclusive_lock(self.root/'.timing_notifications.lock'):

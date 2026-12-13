@@ -702,6 +702,12 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
             refresh_commit_marker(commit_path, state_path)
         return payload
     now = observed_at or utc_now()
+    try:
+        from execution_risk import load_active_risk_policy
+        risk_policy, policy_source = load_active_risk_policy(state_path.parent, now=now)
+    except Exception:
+        risk_policy, policy_source = None, {'status': 'unavailable',
+                                           'reason': 'ACTIVE_EXECUTOR_POLICY_UNAVAILABLE'}
     expected_strategy_version = (payload.get('strategy_versions') or {}).get('strategy_version')
     for source in payload.get('candidates', []):
         validate_plan_policy(source, expected_strategy_version=expected_strategy_version)
@@ -787,6 +793,15 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
                 candidate, quote=quote, depth=depth, candles=candles, observed_at=checked_at)
             candidate.update(evidence)
             _apply_entry_policy(candidate, state_path.parent)
+            try:
+                from top50_observability import annotate_observation
+                annotate_observation(candidate, source_candidate=source, quote=quote, depth=depth,
+                                     candles=candles, observed_at=checked_at, data_directory=state_path.parent,
+                                     risk_policy=risk_policy, policy_source=policy_source)
+            except Exception as exc:
+                candidate['observability_error'] = {'reason': 'DIAGNOSTIC_FAILED',
+                                                     'error_type': type(exc).__name__,
+                                                     'can_authorize_execution': False}
             succeeded += 1
         except Exception as exc:  # Keep candidate pending; next 15m tick retries it.
             failed += 1
@@ -804,6 +819,10 @@ def _watch_pending(state_path, output_path, *, observed_at, fetcher, commit_path
                 last_error=str(exc),
                 entry_status='waiting_data',
                 why_not=['DATA_UNAVAILABLE'],
+                execution_compatibility={'status': 'unavailable', 'can_authorize_execution': False,
+                                         'reason': 'EXECUTABLE_QUOTE_UNAVAILABLE'},
+                timing_shadow={'status': 'unavailable', 'shadow_only': True,
+                               'can_authorize_execution': False, 'reason': 'EXECUTABLE_QUOTE_UNAVAILABLE'},
             )
             if candidate.get('lifecycle'):
                 from dataclasses import replace
@@ -896,6 +915,10 @@ def main() -> int:
                 'candidates': [row for row in result.get('candidates', []) if row.get('status') == 'READY'],
             })
             refresh_commit_marker(args.commit, args.state)
+            # Publish an independently verifiable execution handoff only after
+            # the final research-adjusted READY and pending files agree.
+            from execution_signals import publish_trade_signals
+            publish_trade_signals(args.state, args.output, args.commit)
             atomic_write_json(args.monitor_result or args.state.parent / 'execution_monitor_result.json', {
                 'invocation_id': args.monitor_execution_id,
                 'started_utc': iso_utc(started), 'completed_utc': iso_utc(utc_now()),
@@ -904,6 +927,13 @@ def main() -> int:
     except PipelineBusyError as exc:
         print(f"watcher skipped: {exc}")
         return 2
+    if result.get('ready_count', 0):
+        # Snapshot the fresh, verified handoff locally before its quote expires.
+        try:
+            from top50_leverage_study import refresh_leverage_study
+            refresh_leverage_study(args.state.parent, capture_only=True)
+        except Exception as exc:
+            print(json.dumps({'leverage_study_capture': 'unavailable', 'error_type': type(exc).__name__}))
     print(json.dumps({"status": result.get("status"), "ready_count": result.get("ready_count", 0)}, ensure_ascii=False))
     from entry_timing import notify_changes
     try:
@@ -914,6 +944,11 @@ def main() -> int:
     # tick. Its failure must not repeat a successful market check or delivery.
     try:
         with exclusive_lock(args.state.parent / '.entry_research_report.lock'):
+            try:
+                from top50_observability import write_observation_reports
+                write_observation_reports(args.state.parent)
+            except Exception as exc:
+                print(json.dumps({'diagnostics': 'unavailable', 'error_type': type(exc).__name__}))
             build_report(research_db, args.state.parent / 'entry_research_report.json')
     except PipelineBusyError:
         logging.info('Entry research report already in progress')

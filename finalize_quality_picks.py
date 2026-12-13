@@ -209,6 +209,7 @@ def build_execution_plan(
     assumed_leverage: float = 1.0,
     maintenance_margin_rate: float = 0.005,
     minimum_liquidation_buffer_pct: float = 0.5,
+    sizing_trace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     close = finite_number(row.get("close"))
     ema20 = finite_number(row.get("ema20"))
@@ -265,6 +266,11 @@ def build_execution_plan(
     risk_based_notional = effective_budget / (stop_distance_pct / 100.0)
     risk_cap = target_notional_usdt * final_multiplier
     recommended_notional = min(risk_based_notional, risk_cap)
+    if sizing_trace is not None:
+        sizing_trace.update(
+            risk_at_initial_stop_usdt=risk_based_notional,
+            scaled_symbol_target_usdt=risk_cap,
+        )
     recommended_quantity = recommended_notional / entry_mid if entry_mid > 0 else 0.0
 
     tick = row.get("futures_tick_size")
@@ -290,6 +296,15 @@ def build_execution_plan(
     }
 
 
+def allocation_priority(row: dict[str, Any]) -> tuple[int, int, int]:
+    return (
+        {"normal": 0, "caution": 1}.get(str(row.get("execution_state")), 9),
+        {"volume_breakout": 0, "healthy_pullback": 1, "trend_continuation": 2}.get(
+            str(row.get("trade_setup")), 9),
+        int(row.get("strength_rank") or 999999),
+    )
+
+
 def allocate_portfolio(
     candidates: list[dict[str, Any]],
     *,
@@ -298,6 +313,7 @@ def allocate_portfolio(
     btc_beta_notional_cap_usdt: float,
     single_symbol_weight_cap: float,
     correlation_cluster_weight_cap: float,
+    sizing_traces: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Allocate picks sequentially while enforcing portfolio-level risk caps."""
     if portfolio_notional_cap_usdt <= 0 or btc_beta_notional_cap_usdt <= 0:
@@ -338,6 +354,11 @@ def allocate_portfolio(
         }
         allocated = min(raw_notional, *caps.values())
         allocated = math.floor(max(0.0, allocated) * 100.0 + 1e-9) / 100.0
+        if sizing_traces is not None:
+            sizing_traces[str(row["symbol"])] = {
+                "headroom_usdt": {"requested": raw_notional, **caps},
+                "allocated_before_fill_usdt": allocated,
+            }
         reasons = [
             code for code, cap in caps.items() if cap + 0.005 < raw_notional
         ]
@@ -505,19 +526,7 @@ def finalize_quality_picks(
         )
         candidates.append(row)
 
-    state_priority = {"normal": 0, "caution": 1}
-    setup_priority = {
-        "volume_breakout": 0,
-        "healthy_pullback": 1,
-        "trend_continuation": 2,
-    }
-    candidates.sort(
-        key=lambda row: (
-            state_priority.get(str(row.get("execution_state")), 9),
-            setup_priority.get(str(row.get("trade_setup")), 9),
-            int(row.get("strength_rank") or 999999),
-        )
-    )
+    candidates.sort(key=allocation_priority)
     picks, portfolio_summary = allocate_portfolio(
         candidates,
         limit=QUALITY_PICK_LIMIT,
@@ -815,6 +824,12 @@ def main() -> int:
         "rollover_source_status": source_status,
         "rollover_diagnostics": pending.get("rollover_diagnostics", []),
     }
+    # Publish the research view only after the executable candidates are finalized.
+    from top50_direction import build_direction_report
+    direction_metadata = dict(metadata, direction_available_utc=datetime.now(timezone.utc).isoformat())
+    metadata["direction_report"] = build_direction_report(
+        direction_metadata, rows, enrichment_payload.get("symbols", []),
+    )
     write_outputs(args.output_dir, metadata, rows)
     # The watchlist is produced after derivative enrichment/finalization so it
     # can apply the same contract-risk state without changing the strength

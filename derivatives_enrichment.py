@@ -17,13 +17,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 from urllib.parse import urlencode
 
 from binance_history_cache import FOUR_HOURS_MS, fetch_closed_klines, fetch_published_funding
 from binance_rate_limit import BinanceBudgetError, BinanceRateLimitError, RateLimitStateError
 from execution_model import model_long_entry, model_long_exit
 from oi_price_analyzer import (
+    OIPriceQuadrant,
     aligned_price_changes,
     analyze_oi_price,
     combined_contract_multiplier,
@@ -40,6 +41,7 @@ HISTORY_KEYS = (
     "open_interest_history",
     "basis_history",
     "funding_history",
+    "futures_price_history",
 )
 
 CSV_FIELDS = [
@@ -251,6 +253,201 @@ def compute_oi_metrics(rows: list[dict[str, Any]]) -> dict[str, float | None]:
     }
 
 
+def _exact_utc_ms(value: Any) -> int | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp.microsecond % 1000:
+            return None
+        return round(stamp.timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _positive_market_value(value: Any) -> float | None:
+    parsed = finite_float(value)
+    return parsed if not isinstance(value, bool) and parsed is not None and parsed > 0 else None
+
+
+class _AlignedObservations(NamedTuple):
+    slots: list[int]
+    contracts: dict[int, float]
+    notional_usdt: dict[int, float]
+    bars: dict[int, tuple[float, float, float, float]]
+
+
+def _aligned_observations(signal_bar_close_utc: str | None, oi_history: list[dict],
+                          futures_bars: list[dict]) -> _AlignedObservations:
+    """Require unique observations on the exact UTC grid; a candle closes at T-1ms."""
+    close_ms = _exact_utc_ms(signal_bar_close_utc)
+    if close_ms is None or (close_ms + 1) % FOUR_HOURS_MS:
+        return _AlignedObservations([], {}, {}, {})
+    boundary = close_ms + 1
+    slots = list(range(boundary - 6 * FOUR_HOURS_MS, boundary + 1, FOUR_HOURS_MS))
+    counts = {slot: set() for slot in slots}
+    notionals = {slot: set() for slot in slots}
+    candles = {slot: set() for slot in slots}
+    for row in oi_history:
+        at = _exact_utc_ms(row.get("timestamp_utc"))
+        if at in counts:
+            counts[at].add(_positive_market_value(row.get("sum_open_interest")))
+            notionals[at].add(_positive_market_value(row.get("sum_open_interest_value_usdt")))
+    for row in futures_bars:
+        at = row.get("close_time")
+        if type(at) is not int or at + 1 not in candles:
+            continue
+        cell = candles[at + 1]
+        open_price, high, low, close = (_positive_market_value(row.get(key))
+                                         for key in ("open", "high", "low", "close"))
+        if (row.get("open_time") != at + 1 - FOUR_HOURS_MS
+                or None in (open_price, high, low, close)
+                or not low <= min(open_price, close) <= max(open_price, close) <= high):
+            cell.add(None)
+        else:
+            cell.add((open_price, high, low, close))
+
+    def unique(cells):
+        return {at: next(iter(values)) for at, values in cells.items()
+                if len(values) == 1 and None not in values}
+
+    return _AlignedObservations(slots, unique(counts), unique(notionals), unique(candles))
+
+
+def _direction_inputs(signal_bar_close_utc: str | None, aligned: _AlignedObservations) -> dict:
+    result = {"as_of_bar_close_utc": None, "oi_contract_change_4h_pct": None,
+              "oi_contract_change_24h_pct": None, "price_change_4h_pct": None,
+              "price_change_24h_pct": None, "high_4h": None, "low_4h": None}
+    if not aligned.slots:
+        return result
+    result["as_of_bar_close_utc"] = signal_bar_close_utc
+    boundary = aligned.slots[-1]
+    if boundary in aligned.bars:
+        result["high_4h"], result["low_4h"] = aligned.bars[boundary][1:3]
+    for hours in (4, 24):
+        horizon = aligned.slots[-(hours // 4 + 1):]
+        if all(at in aligned.bars and at in aligned.contracts for at in horizon):
+            first = horizon[0]
+            result[f"oi_contract_change_{hours}h_pct"] = pct_change(aligned.contracts[boundary], aligned.contracts[first])
+            result[f"price_change_{hours}h_pct"] = pct_change(aligned.bars[boundary][3], aligned.bars[first][3])
+    return result
+
+
+def build_direction_inputs(signal_bar_close_utc: str | None, oi_history: list[dict],
+                           futures_bars: list[dict]) -> dict:
+    """Directional research requires complete paired price and contract OI in each horizon."""
+    aligned = _aligned_observations(signal_bar_close_utc, oi_history, futures_bars)
+    return _direction_inputs(signal_bar_close_utc, aligned)
+
+
+def _oi_diagnostics(signal_bar_close_utc: str | None, aligned: _AlignedObservations,
+                    healthy_pullback: bool | None) -> dict:
+    """Compare OI definitions on one grid and classify with the existing long-policy rules."""
+    healthy_pullback = healthy_pullback if isinstance(healthy_pullback, bool) else None
+    prices = {at: bar[3] for at, bar in aligned.bars.items()}
+
+    def endpoint(at):
+        return {"oi_utc": utc_from_ms(at), "price_close_utc": utc_from_ms(at - 1),
+                "contract_oi": aligned.contracts.get(at), "notional_oi_usdt": aligned.notional_usdt.get(at),
+                "price_close": prices.get(at)}
+
+    windows = {}
+    series = {"price": prices, "contract": aligned.contracts, "notional": aligned.notional_usdt}
+    for hours in (4, 24):
+        horizon = aligned.slots[-(hours // 4 + 1):]
+        window = {
+            "start": endpoint(horizon[0]) if horizon else None,
+            "end": endpoint(horizon[-1]) if horizon else None,
+            "unavailable_cells_utc": {},
+        }
+        for name, values in series.items():
+            unavailable = [utc_from_ms(at) for at in horizon if at not in values]
+            if unavailable:
+                # Keys always refer to the OI boundary, including for its price at T-1ms.
+                window["unavailable_cells_utc"][name] = unavailable
+            window[f"{name}_change_pct"] = (
+                pct_change(values[horizon[-1]], values[horizon[0]]) if horizon and not unavailable else None
+            )
+        window["available"] = bool(horizon) and not window["unavailable_cells_utc"]
+        windows[f"{hours}h"] = window
+
+    result = {
+        "schema_version": "2.13.0",
+        "signal_bar_close_utc": signal_bar_close_utc,
+        "alignment_error": None if aligned.slots else "INVALID_SIGNAL_CLOSE",
+        "healthy_pullback": healthy_pullback,
+        "windows": windows,
+        "paired_both_windows": all(window["available"] for window in windows.values()),
+    }
+    for unit in ("contract", "notional"):
+        assessment = analyze_oi_price(
+            price_change_4h_pct=windows["4h"]["price_change_pct"],
+            price_change_24h_pct=windows["24h"]["price_change_pct"],
+            oi_change_4h_pct=windows["4h"][f"{unit}_change_pct"],
+            oi_change_24h_pct=windows["24h"][f"{unit}_change_pct"],
+            healthy_pullback=healthy_pullback is True,
+        )
+        decisions = []
+        for horizon_name, window in windows.items():
+            item = assessment[f"oi_price_{horizon_name}"]
+            window[f"{unit}_quadrant"] = item["quadrant"]
+            missing_pullback = (healthy_pullback is None
+                                and item["quadrant"] == OIPriceQuadrant.D_LONG_LIQUIDATION.value)
+            window[f"{unit}_reason"] = "HEALTHY_PULLBACK_UNAVAILABLE" if missing_pullback else item["reason"]
+            decisions.append(None if missing_pullback else item["allowed"])
+        available = all(w["price_change_pct"] is not None and w[f"{unit}_change_pct"] is not None
+                        for w in windows.values())
+        decision = None
+        if available:
+            if False in decisions:
+                decision = False
+            elif None not in decisions:
+                decision = assessment["oi_trade_allowed"]
+        result[f"{unit}_trade_allowed"] = decision
+    for window in windows.values():
+        window["quadrant_differs"] = (window["contract_quadrant"] != window["notional_quadrant"]
+                                      if window["available"] else None)
+    contract, notional = result["contract_trade_allowed"], result["notional_trade_allowed"]
+    result["trade_allowed_differs"] = contract != notional if None not in (contract, notional) else None
+    return result
+
+
+def _history_sources(history_row, signal_bar_close_utc, public_klines):
+    oi = list(history_row.get("open_interest_history") or [])
+    bars = list(history_row.get("futures_price_history") or [])
+    close_ms = _exact_utc_ms(signal_bar_close_utc)
+    if public_klines is not None and close_ms is not None:
+        bars.extend(normalize_futures_price_history(public_klines, observed_ms=close_ms + 1))
+    return oi, bars
+
+
+def oi_diagnostics_from_history(history_row: dict, *, signal_bar_close_utc: str | None,
+                                healthy_pullback: bool | None, public_klines: list | None = None) -> dict:
+    """Read contemporaneous OI and symbol-scoped closed futures bars without fetching."""
+    oi, bars = _history_sources(history_row, signal_bar_close_utc, public_klines)
+    aligned = _aligned_observations(signal_bar_close_utc, oi, bars)
+    return _oi_diagnostics(signal_bar_close_utc, aligned, healthy_pullback)
+
+
+def direction_inputs_from_history(history_row: dict, *, signal_bar_close_utc: str,
+                                  public_klines: list | None = None,
+                                  public_oi_history: list | None = None) -> dict:
+    """Rebuild one archive symbol, optionally merging its public Binance 4h responses.
+
+    Supply /fapi/v1/klines for the archive symbol (the arrays omit the symbol).
+    Public OI rows from /futures/data/openInterestHist must identify that same
+    symbol. This function never fetches. Source provenance and availability
+    at the historical decision time must be recorded by the caller.
+    """
+    oi, bars = _history_sources(history_row, signal_bar_close_utc, public_klines)
+    if public_oi_history is not None:
+        if not history_row.get("symbol") or any(r.get("symbol") != history_row["symbol"]
+                                                for r in public_oi_history):
+            raise ValueError("public OI symbol does not match archived symbol")
+        oi.extend(normalize_oi_history(public_oi_history))
+    return build_direction_inputs(signal_bar_close_utc, oi, bars)
+
+
 def normalize_basis_history(payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
     payload = require_object_rows(payload, endpoint="basis")
     output = []
@@ -452,6 +649,9 @@ def normalize_futures_price_history(
             {
                 "open_time": int(item[0]),
                 "close_time": close_time,
+                "open": finite_float(item[1]),
+                "high": finite_float(item[2]),
+                "low": finite_float(item[3]),
                 "close": float(item[4]),
             }
         )
@@ -679,10 +879,15 @@ def enrich_symbol(
         and depth_metrics.get("target_depth_sufficient") is not None
         and not errors
     )
+    signal_close = rank_row.get("signal_bar_close_utc")
+    signal_close_ms = _exact_utc_ms(signal_close)
+    aligned = _aligned_observations(signal_close, oi_history, futures_price_history)
     row: dict[str, Any] = {
         "strength_rank": int(rank_row["strength_rank"]),
         "symbol": symbol,
-        "signal_bar_close_utc": rank_row.get("signal_bar_close_utc"),
+        "signal_bar_close_utc": signal_close,
+        "direction_inputs": _direction_inputs(signal_close, aligned),
+        "oi_diagnostics": _oi_diagnostics(signal_close, aligned, rank_row.get("healthy_pullback")),
         "observed_utc": observed_at.isoformat().replace("+00:00", "Z"),
         **oi_metrics,
         **price_metrics,
@@ -720,6 +925,9 @@ def enrich_symbol(
         "data_errors": errors,
         "data_warnings": warnings,
         "open_interest_history": oi_history,
+        "futures_price_history": [bar for bar in futures_price_history
+                                  if signal_close_ms is not None
+                                  and signal_close_ms - 6 * FOUR_HOURS_MS <= bar["close_time"] <= signal_close_ms],
         "basis_history": basis_history,
         "funding_history": funding_history,
     }
@@ -808,6 +1016,11 @@ def collect_enrichment(
                     "strength_rank": int(rank_row["strength_rank"]),
                     "symbol": symbol,
                     "signal_bar_close_utc": rank_row.get("signal_bar_close_utc"),
+                    "direction_inputs": build_direction_inputs(rank_row.get("signal_bar_close_utc"), [], []),
+                    "oi_diagnostics": oi_diagnostics_from_history(
+                        {}, signal_bar_close_utc=rank_row.get("signal_bar_close_utc"),
+                        healthy_pullback=rank_row.get("healthy_pullback"),
+                    ),
                     "observed_utc": observed_at.isoformat().replace("+00:00", "Z"),
                     "target_notional_usdt": target_notional_usdt,
                     "adl_risk": str(rank_row.get("adl_risk") or "").upper(),

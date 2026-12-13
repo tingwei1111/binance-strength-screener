@@ -22,8 +22,10 @@ from zoneinfo import ZoneInfo
 
 import certifi
 
+from execution_risk import STOP_MARGIN_FRACTION
 from pipeline_utils import atomic_write_json, parse_utc
 from strategy_diagnostics import build_entry_screening
+from top50_direction import directional_levels
 
 
 DEFAULT_CONFIG = Path(__file__).with_name(".telegram_config.json")
@@ -616,6 +618,52 @@ def build_research_summary(directory: Path) -> str | None:
     return '\n'.join(lines)
 
 
+def direction_watch_view(metadata: dict[str, Any], observed_at: datetime | None = None) -> tuple[list[str], dict[str, dict]]:
+    report = metadata.get("direction_report")
+    if report is None:
+        return [], {}
+    if (not isinstance(report, dict) or report.get("schema_version") != 1
+            or not metadata.get("execution_id") or report.get("execution_id") != metadata["execution_id"]
+            or not isinstance(report.get("plans"), list)):
+        return ["雙向研究觀察資料與本輪不一致"], {}
+    try:
+        same_bar = parse_utc(str(report.get("signal_bar_close_utc"))) == parse_utc(str(metadata.get("signal_bar_close_utc")))
+    except ValueError:
+        same_bar = False
+    if not same_bar:
+        return ["雙向研究觀察資料與本輪不一致"], {}
+    now = observed_at or datetime.now(timezone.utc)
+    try:
+        start = parse_utc(str(report.get("available_utc") or metadata.get("generated_utc")))
+        end = parse_utc(str(report.get("expires_utc")))
+        active = start <= now < end
+    except (ValueError, TypeError):
+        active = False
+    plans = {}
+    counts = dict.fromkeys(("LONG_WATCH", "SHORT_WATCH", "NEUTRAL"), 0)
+    for plan in report["plans"]:
+        if (not isinstance(plan, dict) or not isinstance(plan.get("symbol"), str)
+                or not plan["symbol"] or plan["symbol"] in plans
+                or not isinstance(plan.get("direction"), str) or plan["direction"] not in counts):
+            return ["雙向研究觀察資料不完整"], {}
+        plans[plan["symbol"]] = dict(plan, reference_levels=directional_levels(plan) if active else None)
+        counts[plan["direction"]] += 1
+    if counts != report.get("counts"):
+        return ["雙向研究觀察數量與明細不一致"], {}
+    expiry = html.escape(local_time(report.get("expires_utc")))
+    header = [
+        f"4H 雙向研究觀察｜偏多 {counts['LONG_WATCH']}、偏空 {counts['SHORT_WATCH']}、中性 {counts['NEUTRAL']}",
+        f"觀察至 {expiry} 台北。15m 收盤突破或跌破觸發價後，等後續 K 棒回測確認。",
+    ]
+    if any(plan["reference_levels"] for plan in plans.values()):
+        cap_pct = STOP_MARGIN_FRACTION * 100 / 20
+        header.append("4H 情境以觸發價假設進場，以區間另一端作停損。15m 回測確認後，依確認 K 棒重算進場、停損與停利。")
+        header.append(f"以 20 倍設定比較，策略停損距離上限為 {cap_pct:g}%。1R 是進場到停損的價差，未計交易成本。")
+    elif not active:
+        header.append("目前不在這輪 4H 計畫有效期間。")
+    return header, plans
+
+
 def build_messages(
     metadata: dict[str, Any],
     rows: list[dict[str, str]],
@@ -657,6 +705,8 @@ def build_messages(
         f"15m 等待觸發：<b>{pending_count}</b>｜暫不進場：<b>{entry_screening['counts']['blocked']}</b>｜僅觀察：<b>{entry_screening['counts'].get('observing',0)}</b>",
         "標記：✅ 強勢候選　🟡 中度擁擠　🔴 流動性／合約高風險",
     ]
+    direction_header, direction_plans = direction_watch_view(metadata, observed_at)
+    header.extend(direction_header)
     schedule = metadata.get("schedule", {})
     if schedule.get("late_warning") is True:
         header.append(
@@ -671,12 +721,32 @@ def build_messages(
         symbol = html.escape(row["symbol"])
         score = number(row.get("strength_score")) or 0.0
         tiebreak = number(row.get("strength_tiebreak_score")) or 0.0
-        lines.append(
+        line = (
             f"{int(row['strength_rank']):02d}. <code>{symbol}</code> "
             f"S {score:.2f}｜細 {tiebreak:.2f}｜α {signed(row.get('alpha_raw_pct'))}｜"
             f"24H {signed(row.get('return_24h_pct'))}｜7D {signed(row.get('return_7d_pct'))}｜"
             f"30D {signed(row.get('return_30d_pct'))} {candidate}{risk}"
         )
+        plan = direction_plans.get(row["symbol"])
+        if plan:
+            direction = plan["direction"]
+            if direction == "NEUTRAL":
+                line += "｜中性"
+            else:
+                side = "偏多觀察" if direction == "LONG_WATCH" else "偏空觀察"
+                line += (f"\n　{side}｜觸發 <code>{display_price(plan.get('trigger_price'))}</code>"
+                         f"｜失效 <code>{display_price(plan.get('invalidation_price'))}</code>")
+                if plan.get("confirmation_allowed") is False:
+                    line += "｜市場環境暫停確認"
+                if "ADL_HIGH" in plan.get("reasons", []):
+                    line += "｜ADL 高"
+                levels = plan["reference_levels"]
+                if levels:
+                    line += (f"\n　4H 情境進場 <code>{display_price(levels['entry_price'])}</code>"
+                             f"｜停損 <code>{display_price(levels['stop_price'])}</code>（距 {levels['stop_distance_pct']:.2f}%）"
+                             f"｜停利 1R <code>{display_price(levels['tp1_price'])}</code>"
+                             f"／2R <code>{display_price(levels['tp2_price'])}</code>")
+        lines.append(line)
 
     footer = ["", f"產生時間：<code>{html.escape(local_time(generated))} 台北</code>", "僅供策略研究，不構成投資建議。"]
     messages: list[str] = []

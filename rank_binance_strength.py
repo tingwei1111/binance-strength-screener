@@ -990,7 +990,7 @@ def build_ranking(
             "symbol": row["symbol"],
             "signal_low_4h": row["signal_low_4h"],
             "ranking_raw_factors": {key: row[key] for key in (
-                "alpha_raw", "trend_raw", "volume_confirmation_raw")},
+                "alpha_raw", "trend_raw", "volume_confirmation_raw", "shadow_cvd_raw")},
             "ema20_slope_atr": row.get('ema20_slope_atr'),
             "resistance_levels_4h": row.get('resistance_levels_4h', []),
             "base_asset": source.get("base_asset", ""),

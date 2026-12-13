@@ -22,7 +22,8 @@ from pipeline_utils import atomic_write_json, canonical_sha256, exclusive_lock, 
 from research_store import fetch_futures_klines
 from research_experiment import (attach_experiment, bind_legacy_outcome, current_experiment,
     select_experiment, same_experiment, validated_experiment, replay_contract,
-    CURRENT_REPLAY_MODEL)
+    CURRENT_REPLAY_MODEL, make_experiment)
+from strategy_policy import ONE_R_STRATEGY_VERSIONS, row_strategy_version
 
 MODEL_VERSION = CURRENT_REPLAY_MODEL
 BAR_MS = 300000
@@ -386,11 +387,78 @@ def rollback(db:sqlite3.Connection, policy:dict[str,Any], outcomes:list[dict[str
     return event
 
 
+def first_ready_quotes(rows, cutoff):
+    """Use one selection rule for read-only reports and cross-version settlement."""
+    counts = Counter()
+    first = {}
+    for row in rows:
+        if row.get('status') != 'READY' or row.get('observation_phase') == 'allocation':
+            continue
+        counts['ready_snapshots'] += 1
+        try:
+            version = row_strategy_version(row)
+        except (ValueError, AttributeError):
+            counts['quarantined'] += 1
+            continue
+        if not isinstance(version, str) or version not in ONE_R_STRATEGY_VERSIONS:
+            counts['other_policy'] += 1
+            continue
+        if not all(row.get(field) is True for field in (
+            'execution_ready', 'execution_quote_valid', 'entry_15m_confirmed', 'entry_policy_allowed'
+        )) or row.get('experiment_quarantine'):
+            counts['quarantined'] += 1
+            continue
+        row = attach_experiment(row)
+        if (row.get('experiment_quarantine') or row['experiment']['timing_version'] != 'timing-v3'
+                or not row['experiment']['execution_model'].startswith('perpetual-quantity-depth-v2+')):
+            counts['quarantined'] += 1
+            continue
+        try:
+            start = timestamp(row['quote_observed_utc'])
+        except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+            counts['quarantined'] += 1
+            continue
+        if start > cutoff:
+            counts['after_cutoff'] += 1
+            continue
+        signal = (row.get('lifecycle') or {}).get('signal_id') or row['candidate_id']
+        key = row['experiment_id'], signal
+        if key not in first or start < first[key][0]:
+            first[key] = (start, row)
+    counts['unique_signals'] = len(first)
+    return first, counts
+
+
+def _prior_ready_jobs(db, observations, now_ms):
+    """Finish first V2.12 quotes under their original contract, never recalibrate them."""
+    first, _ = first_ready_quotes((row for row in observations
+                                  if _recorded_version(row) == '2.12.0'), now_ms)
+    jobs = {}
+    pending = 0
+    for start, row in first.values():
+        model = replay_contract(row)['model_version']
+        expected = make_experiment(family='quality', strategy_version='2.12.0',
+            config_hash=row['experiment']['config_hash'], timing_version='timing-v3',
+            execution_model='perpetual-quantity-depth-v2+' + model)
+        if row['experiment'] != expected or FEE_RATE != .0005 or EXIT_SLIPPAGE != .0015:
+            continue
+        identity = canonical_sha256([model, row['experiment_id'], row['candidate_id'], start])
+        legacy = canonical_sha256([model, row['candidate_id'], start])
+        if db.execute('SELECT 1 FROM replay_outcomes WHERE id IN (?,?)', (identity, legacy)).fetchone():
+            continue
+        end = math.ceil((start + HORIZON_MS) / BAR_MS) * BAR_MS
+        if end > now_ms:
+            pending += 1
+        else:
+            jobs[identity] = dict(kind='archive', start=start, end=end, row=row)
+    return jobs, pending
+
+
 def eligible_observations(db: sqlite3.Connection) -> list[dict[str, Any]]:
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='entry_observations'").fetchone():
         return []
     result=[]
-    for (text,) in db.execute('SELECT payload FROM entry_observations ORDER BY at'):
+    for (text,) in db.execute('SELECT payload FROM entry_observations ORDER BY at, rowid'):
         row=json.loads(text)
         # v2.6 records this before promotion and portfolio gating, preserving
         # counterfactual candidates even after a score gate is promoted.
@@ -448,7 +516,8 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             if len(funding)>=1000:
                 raise ValueError('FUNDING_HISTORY_TRUNCATED')
             funding=[{'fundingTime':timestamp(item['funding_time_utc']),
-                      'fundingRate':item['funding_rate'],'markPrice':item['mark_price']} for item in funding]
+                      'fundingRate':item['funding_rate'],'markPrice':item['mark_price'],
+                      'rateType':item.get('rate_type', 'REGULAR')} for item in funding]
             payload={'bars':bars,'funding':funding,'fetched_at':now.isoformat()}
             digest=canonical_sha256(payload)
             with db:
@@ -473,14 +542,20 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
             continue
         # Preserve the first observation for each existing replay identity.
         jobs.setdefault(identity, {'kind': 'replay', 'start': start, 'end': end, 'row': row})
+    archive_jobs, archive_pending = _prior_ready_jobs(db, all_rows, now_ms)
+    archive_failures = Counter()
+    archive_completed = 0
+    current_jobs = len(jobs)
+    jobs.update(archive_jobs)
     previous_attempts = dict(db.execute('SELECT id, last_attempt FROM research_work_queue'))
     sequence = max(previous_attempts.values(), default=0)
-    ordered = sorted(jobs, key=lambda key: (previous_attempts.get(key, 0),
+    ordered = sorted(jobs, key=lambda key: (key in archive_jobs, previous_attempts.get(key, 0),
                                             jobs[key]['start'], jobs[key]['kind'], key))
     for identity in ordered:
         job = jobs[identity]
+        errors = archive_failures if identity in archive_jobs else failures
         if not fetch_market or attempted >= MAX_FETCH_ITEMS:
-            failures['FETCH_DEFERRED'] += 1
+            errors['FETCH_DEFERRED'] += 1
             continue
         attempted += 1
         sequence += 1
@@ -500,10 +575,13 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
                            (identity, result['model_version'], result['signal_id'], job['start'],
                             result['exit_ms'], json.dumps(result)))
                 db.execute('DELETE FROM research_work_queue WHERE id=?', (identity,))
-            completed += 1
-            stored.append(result)
+            if identity in archive_jobs:
+                archive_completed += 1
+            else:
+                completed += 1
+                stored.append(result)
         except Exception as exc:
-            failures[type(exc).__name__ + ':' + str(exc)[:160]] += 1
+            errors[type(exc).__name__ + ':' + str(exc)[:160]] += 1
     outcomes=stored
     report=calibrate(outcomes, experiment)
     report['exit_contract'] = replay_contract({'strategy_version': STRATEGY_VERSION})
@@ -515,7 +593,9 @@ def run_research(db: sqlite3.Connection, directory: Path, rows: list[dict[str, A
     report.update(generated_at=now.isoformat(),data_end_ms=max((r['exit_ms'] for r in outcomes),default=0),
                   strategy_version=STRATEGY_VERSION,failures_or_pending=dict(failures),observations=len(rows),
                   completed_outcomes=len(outcomes), market_items_attempted=attempted,
-                  market_items_limit=MAX_FETCH_ITEMS, pending_work_items=len(jobs) - completed)
+                  market_items_limit=MAX_FETCH_ITEMS, pending_work_items=current_jobs - completed,
+                  prior_ready_settlement=dict(version='2.12.0', pending_24h=archive_pending,
+                      due=len(archive_jobs), completed=archive_completed, errors=dict(archive_failures)))
     for variant,threshold in VARIANTS.items():
         trades=independently_select([r for r in outcomes if r['strategy_version']==STRATEGY_VERSION],threshold)
         atomic_write_json(directory/f'shadow_{variant}.json',{'model_version':MODEL_VERSION,'threshold':threshold,
@@ -561,7 +641,17 @@ def main() -> int:
     args=parser.parse_args()
     with exclusive_lock(args.directory/'.strategy_research.lock'):
         report=run(args.directory,fetch_market=not args.offline)
-    print(json.dumps({k:report.get(k) for k in ('status','observations','completed_outcomes','promotion_allowed','failures_or_pending')}))
+    summary={k:report.get(k) for k in ('status','observations','completed_outcomes','promotion_allowed','failures_or_pending')}
+    # Independent research-only settlement must not affect baseline promotion,
+    # signal publication, or the exit status of a successful baseline run.
+    try:
+        from entry_timing_shadow_settlement import settle_shadow_entries
+        summary['timing_shadow_settlement']=settle_shadow_entries(
+            args.directory,fetch_market=not args.offline,max_requests=8)
+    except Exception as exc:
+        summary['timing_shadow_settlement']={'status':'unavailable','can_authorize_execution':False,
+                                             'reason':'SHADOW_SETTLEMENT_FAILED','error_type':type(exc).__name__}
+    print(json.dumps(summary))
     return 0
 
 

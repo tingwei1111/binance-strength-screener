@@ -48,6 +48,39 @@ class BinanceBudgetTests(unittest.TestCase):
     def snapshot(self):
         return limits.budget_snapshot(state_path=self.state, clock=lambda: self.clock.now)
 
+    def test_usdm_private_costs_match_official_ip_weights(self):
+        # Official USD-M Account/Trade request-weight tables checked 2026-10-29.
+        # order/algoOrder use max(GET, POST, DELETE) since this API is URL-only.
+        documented = {
+            '/fapi/v3/account': 5, '/fapi/v1/accountConfig': 5,
+            '/fapi/v3/positionRisk': 5, '/fapi/v1/positionSide/dual': 30,
+            '/fapi/v1/openOrders': 40, '/fapi/v1/openAlgoOrders': 40,
+            '/fapi/v1/symbolConfig': 5, '/fapi/v1/leverageBracket': 1,
+            '/fapi/v1/userTrades': 5, '/fapi/v1/income': 30,
+            '/fapi/v1/leverage': 1, '/fapi/v1/marginType': 1,
+            '/fapi/v1/order': 1, '/fapi/v1/algoOrder': 1,
+        }
+        for path, weight in documented.items():
+            with self.subTest(path=path):
+                self.assertEqual(limits.request_cost('https://fapi.binance.com' + path),
+                                 (weight, '', path))
+        for path in ('/fapi/v1/openOrders', '/fapi/v1/openAlgoOrders'):
+            self.assertEqual(limits.request_cost('https://fapi.binance.com' + path + '?symbol=BTCUSDT')[0], 1)
+            self.assertEqual(limits.request_cost('https://fapi.binance.com' + path + '?symbol=')[0], 40)
+
+    def test_private_cost_catalog_preserves_public_and_unknown_conservatism(self):
+        checks = (
+            ('https://fapi.binance.com/fapi/v1/depth?limit=1000', 20, ''),
+            ('https://fapi.binance.com/fapi/v1/klines?limit=1500', 10, ''),
+            ('https://fapi.binance.com/fapi/v1/ticker/24hr', 40, ''),
+            ('https://fapi.binance.com/fapi/v1/premiumIndex', 10, ''),
+            ('https://fapi.binance.com/fapi/v1/fundingRate', 1, 'funding'),
+            ('https://api.binance.com/api/v3/ticker/24hr', 80, ''),
+            ('https://fapi.binance.com/fapi/v99/unknown', 50, ''),
+        )
+        for url, weight, family in checks:
+            self.assertEqual(limits.request_cost(url)[:2], (weight, family))
+
     def test_normal_and_research_leave_critical_reserved_capacity(self):
         policy = limits.BudgetPolicy(futures_weight=10)
         for _ in range(5):

@@ -4,13 +4,23 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
-from entry_timing import _notify_changes, format_timing_notification, notification_verdict
+from entry_timing import (
+    CURRENT_ENTRY_PLAN_VERSION, _notify_changes, format_timing_notification,
+    notification_verdict, zone_revision,
+)
 
 class NotificationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
+        self.state_path = self.directory / 'timing_notification_state.json'
+        config = patch('telegram_delivery.read_config', return_value={'bot_token': 'test', 'chat_id': 1})
+        client = patch('telegram_delivery.TelegramClient')
+        config.start()
+        self.addCleanup(config.stop)
+        self.send = client.start().return_value.send_html
+        self.addCleanup(client.stop)
         self.row = dict(symbol='NEARUSDT', plan_id='plan', timing_plan={'version':1},
                         status='PENDING', entry_status='waiting_timing_trigger',
                         last_checked_utc=datetime.now(timezone.utc).isoformat(),
@@ -18,21 +28,42 @@ class NotificationTests(unittest.TestCase):
                         reference_ask=2.52, entry_zone_low=2.4, entry_zone_high=2.55,
                         initial_stop=2.2, expires_utc='2026-09-10T03:59:59Z')
 
-    def test_first_change_and_hourly_reminder_without_quarter_hour_spam(self):
-        with patch('telegram_delivery.read_config', return_value={'bot_token':'test','chat_id':1}), patch('telegram_delivery.TelegramClient') as client:
-            send=client.return_value.send_html
-            for _ in range(4): _notify_changes(self.directory, {'candidates':[self.row]})
-            self.assertEqual(send.call_count,1)
-            p=self.directory/'timing_notification_state.json'
-            state=json.loads(p.read_text());state['plan']['sent_at']=(datetime.now(timezone.utc)-timedelta(hours=1,seconds=1)).isoformat();p.write_text(json.dumps(state))
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            self.assertEqual(send.call_count,2)
-            self.assertIn('持續追蹤',send.call_args.args[1])
-            self.row['status']='REJECTED';self.row['timing_trigger']['reason']='STRUCTURE_INVALIDATED'
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            self.assertEqual(send.call_count,3)
-            self.assertIn('最低價曾觸及',send.call_args.args[1])
+    def check(self):
+        _notify_changes(self.directory, {
+            'execution_id': 'test-run',
+            'signal_bar_close_utc': self.row.get('signal_bar_close_utc'),
+            'candidates': [self.row],
+        })
+
+    def unlocked_pullback(self):
+        now = datetime.now(timezone.utc)
+        self.row.update(
+            signal_bar_close_utc=(now - timedelta(hours=1)).isoformat(),
+            armed_utc=(now - timedelta(minutes=55)).isoformat(),
+            expires_utc=(now + timedelta(hours=3)).isoformat(),
+            market_regime_state='risk_on',
+            timing_plan=dict(timing_version=CURRENT_ENTRY_PLAN_VERSION,
+                             zone_policy='confirmed_pivot_retest', entry_mode='PULLBACK'),
+            timing_trigger={'reason': 'WAIT_PULLBACK_PIVOT_BREAK', 'trigger_price': None},
+        )
+
+    def test_first_check_and_cancellation_without_hourly_resends(self):
+        self.unlocked_pullback()
+        self.check()
+        self.check()
+        self.send.assert_called_once()
+        state = json.loads(self.state_path.read_text())
+        state['plan']['sent_at'] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        self.state_path.write_text(json.dumps(state))
+        self.check()
+        self.send.assert_called_once()
+
+        self.row.update(status='REJECTED')
+        self.row['timing_trigger']['reason'] = 'STRUCTURE_INVALIDATED'
+        self.check()
+        self.check()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn('最低價曾觸及', self.send.call_args.args[1])
 
     def test_price_facts_and_specific_waiting_stage(self):
         text=format_timing_notification(self.row)
@@ -41,12 +72,12 @@ class NotificationTests(unittest.TestCase):
         self.assertNotIn('符合觀察條件',text)
 
     def test_failed_send_is_retried(self):
-        with patch('telegram_delivery.read_config', return_value={'bot_token':'test','chat_id':1}), patch('telegram_delivery.TelegramClient') as client:
-            client.return_value.send_html.side_effect=[RuntimeError('offline'),None]
-            with self.assertRaises(RuntimeError): _notify_changes(self.directory,{'candidates':[self.row]})
-            self.assertFalse((self.directory/'timing_notification_state.json').exists())
-            _notify_changes(self.directory,{'candidates':[self.row]})
-            self.assertEqual(client.return_value.send_html.call_count,2)
+        self.send.side_effect = [RuntimeError('offline'), None]
+        with self.assertRaises(RuntimeError):
+            self.check()
+        self.assertFalse(self.state_path.exists())
+        self.check()
+        self.assertEqual(self.send.call_count, 2)
 
     def test_confirmed_pattern_above_original_zone_is_explicitly_blocked(self):
         row = dict(self.row, reference_ask=0.09217, entry_zone_high=0.0893,
@@ -84,27 +115,93 @@ class NotificationTests(unittest.TestCase):
         self.assertIn('實際成交估價仍須在 2.4–2.55', text)
         self.assertIn('尚未收盤不算確認', text)
 
-    def test_new_pivot_notifies_even_when_status_and_reason_are_unchanged(self):
-        self.row['timing_trigger']={'reason':'WAIT_PULLBACK_PIVOT_BREAK','trigger_price':None}
-        with patch('telegram_delivery.read_config', return_value={'bot_token':'test','chat_id':1}), patch('telegram_delivery.TelegramClient') as client:
-            send = client.return_value.send_html
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            self.row['timing_trigger']['trigger_price']=2.5
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            self.assertEqual(send.call_count, 2)
-            self.assertIn('收盤價高於局部高點 2.5', send.call_args.args[1])
+    def test_new_and_changed_pivot_notify_even_without_an_entry_zone(self):
+        self.unlocked_pullback()
+        self.check()
+        self.assertIn('等待局部高點形成', self.send.call_args.args[1].splitlines()[0])
+        for expected_count, pivot in ((2, 2.5), (3, 2.6)):
+            self.row['timing_trigger']['trigger_price'] = pivot
+            self.check()
+            self.check()
+            self.assertEqual(self.send.call_count, expected_count)
+            self.assertIn(f'等待收盤突破局部高點 {pivot}', self.send.call_args.args[1].splitlines()[0])
+            self.assertIn(f'收盤價高於局部高點 {pivot}', self.send.call_args.args[1])
 
-    def test_migration_keeps_hourly_reminder_clock(self):
-        now = datetime.now(timezone.utc)
-        sent_at = (now-timedelta(minutes=30)).isoformat()
-        self.row['timing_trigger']={'reason':'WAIT_PULLBACK_PIVOT_BREAK','trigger_price':None}
-        path = self.directory/'timing_notification_state.json'
-        path.write_text(json.dumps({'plan':{'state':['PENDING','WAIT_PULLBACK_PIVOT_BREAK','waiting_timing_trigger'], 'sent_at':sent_at}}))
-        with patch('telegram_delivery.TelegramClient') as client:
-            _notify_changes(self.directory, {'candidates':[self.row]})
-            client.assert_not_called()
-        self.assertEqual(json.loads(path.read_text())['plan']['sent_at'], sent_at)
+    def test_unlocked_pullback_suppresses_only_equivalent_waits(self):
+        self.unlocked_pullback()
+        self.check()
+        for status in ('wait_entry_zone', 'waiting_timing_trigger', 'wait_entry_zone'):
+            self.row['entry_status'] = status
+            self.check()
+        self.send.assert_called_once()
+
+        for expected_count, status in enumerate(
+            ('waiting_liquidity', 'wait_entry_zone', 'waiting_data', 'waiting_timing_trigger'), 2
+        ):
+            self.row['entry_status'] = status
+            self.check()
+            self.check()
+            self.assertEqual(self.send.call_count, expected_count, status)
+
+    def test_locked_retest_zone_and_subsequent_price_block_each_notify(self):
+        self.unlocked_pullback()
+        self.row['timing_trigger'] = {
+            'reason': 'WAIT_RETEST_AFTER_PIVOT_BREAK', 'trigger_price': 2.5,
+        }
+        self.check()
+        self.row['entry_zone_revision'] = zone_revision('plan', {
+            'version': 'pivot-retest-zone-v1',
+            'breakout_bar_close_ms': 1_790_000_000_000, 'trigger_price': 2.5,
+            'entry_zone_low': 2.5, 'entry_zone_high': 2.55, 'initial_stop': 2.2,
+        })
+        self.row['entry_zone_low'] = 2.5
+        self.check()
+        self.check()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn('回測進場區間', self.send.call_args.args[1])
+        self.row.update(reference_ask=2.6, entry_status='wait_entry_zone')
+        self.check()
+        self.assertEqual(self.send.call_count, 3)
+        self.assertIn('高於進場上限', self.send.call_args.args[1])
+
+    def test_fixed_breakout_plan_preserves_price_status_changes(self):
+        self.unlocked_pullback()
+        self.row['timing_plan'].update(zone_policy='fixed_breakout_zone', entry_mode='BREAKOUT')
+        self.row['timing_trigger'] = {'reason': 'WAIT_BOX_BREAKOUT', 'trigger_price': 2.5}
+        self.check()
+        self.row.update(reference_ask=2.6, entry_status='wait_entry_zone')
+        self.check()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn('高於進場上限', self.send.call_args.args[1])
+
+    def test_declining_ready_to_pending_notifies_once(self):
+        self.unlocked_pullback()
+        self.row['timing_plan'].update(zone_policy='fixed_breakout_zone', entry_mode='BREAKOUT')
+        self.row.update(timing_trigger={'reason': 'BOX_BREAKOUT_VOLUME_CONFIRMED', 'trigger_price': 2.5,
+                                        'ready': True}, reference_ask=2.6, entry_status='wait_entry_zone')
+        self.state_path.write_text(json.dumps({'plan': {
+            'state': ['READY', 'BOX_BREAKOUT_VOLUME_CONFIRMED', 'ready', 2.5, None],
+            'sent_at': self.row['last_checked_utc'],
+        }}))
+        self.check()
+        self.check()
+        self.send.assert_called_once()
+        self.assertIn('目前價位不符合', self.send.call_args.args[1].splitlines()[0])
+
+    def test_older_notification_states_migrate_without_resending(self):
+        self.unlocked_pullback()
+        sent_at = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        previous = ['PENDING', 'WAIT_PULLBACK_PIVOT_BREAK', 'wait_entry_zone', None, None]
+        for length in (2, 3, 4, 5):
+            with self.subTest(length=length):
+                # The earliest format stored just the list, before sent_at was saved.
+                record = previous[:length] if length == 2 else {'state': previous[:length], 'sent_at': sent_at}
+                self.state_path.write_text(json.dumps({'plan': record}))
+                self.check()
+                self.check()
+                self.send.assert_not_called()
+                if length > 2:
+                    self.assertEqual(json.loads(self.state_path.read_text())['plan']['sent_at'], sent_at)
 
     def test_verdict_is_first_and_pattern_confirmation_alone_is_not_positive(self):
         row = dict(self.row, timing_trigger={'reason':'PULLBACK_RETEST_CONFIRMED','ready':True})

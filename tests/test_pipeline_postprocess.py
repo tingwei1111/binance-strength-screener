@@ -324,8 +324,10 @@ class PipelineBoundaryTests(unittest.TestCase):
             with patch("sys.argv", args), patch.object(pipeline, "run_command", side_effect=generate), \
                  patch.object(pipeline, "validate_pipeline_outputs", side_effect=lambda *a, **k: dict(summary)), \
                  patch.object(post, "deliver_telegram", side_effect=notify) as send, \
+                 patch("top50_forward_studies.launch_studies") as forward, \
                  patch.object(post, "run_research") as research:
                 self.assertEqual(pipeline.main(), 0)
+            forward.assert_called_once_with(output.resolve(), 'published_4h')
             send.assert_called_once()
             research.assert_not_called()
             self.assertNotIn("research_store.py", commands)

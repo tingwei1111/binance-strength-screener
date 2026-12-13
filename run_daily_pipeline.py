@@ -1067,6 +1067,9 @@ def main() -> int:
             })
         # The market-data lock is released before any post-commit network work.
         # A notification failure is durable pending work, never a failed scan.
+        if not args.skip_research:
+            from top50_forward_studies import launch_studies
+            launch_studies(output_dir, 'published_4h')
         from pipeline_postprocess import recover_postprocess
         recover_postprocess(output_dir, phase="telegram", execution_id=execution_id)
         success_ping = ping_healthcheck(PingState.SUCCESS) if healthcheck_enabled else None

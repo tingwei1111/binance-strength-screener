@@ -11,8 +11,13 @@ __pycache__/
 .telegram_config.json
 data/
 .venv/
+.venv-ccxt/
 strength_analysis.json
 .pytest_cache/
 output/
+execution_config.local.json
+*testnet-credentials*.json
+*.private.pem
+*.ciphertext.b64
 *.stale-download.txt
 docs/v32_validation/simple_panel_block.txt

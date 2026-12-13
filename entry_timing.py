@@ -337,7 +337,7 @@ def _trigger_v3_python(plan, candles, now_ms, mode):
 
 
 def notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
-    """Notify first checks, state transitions, and hourly pending reminders."""
+    """Notify the first check and meaningful changes to a timing plan."""
     from pipeline_utils import exclusive_lock
     # Let the monitor distinguish contention from a successful delivery.
     with exclusive_lock(directory / '.timing_notifications.lock'):
@@ -392,6 +392,21 @@ def _notification_decision(row: Mapping[str, Any], *, observed_at,
                 if price < low:
                     return ('BELOW_ZONE', '⏳ 結論：目前價位不符合，等待重新確認',
                             f'{name} {display_price(price)} 低於進場下限 {display_price(low)}；價格較低不代表條件已通過。')
+    if category == 'waiting':
+        if code == 'WAIT_PULLBACK_PIVOT_BREAK':
+            from telegram_delivery import display_price
+            pivot = number((row.get('timing_trigger') or {}).get('trigger_price'))
+            if pivot is None:
+                return 'WAIT', '⏳ 結論：等待局部高點形成', reason
+            return 'WAIT', f'⏳ 結論：等待收盤突破局部高點 {display_price(pivot)}', reason
+        stage = {
+            'WAIT_FRESH_15M': '等待新的 15 分鐘收盤',
+            'WAIT_PULLBACK_ZONE': '等待首次回踩觀察區',
+            'WAIT_RETEST_AFTER_PIVOT_BREAK': '已突破，等待回測確認',
+            'WAIT_BOX_BREAKOUT': '等待箱頂放量突破',
+        }.get(code)
+        if stage:
+            return 'WAIT', '⏳ 結論：' + stage, reason
     return 'WAIT', '⏳ 結論：等待，尚未符合進場條件', reason
 
 
@@ -563,16 +578,36 @@ def timing_next_steps(row: Mapping[str, Any]) -> str:
     return '\n'.join(f'{index}. {html.escape(step)}' for index, step in enumerate(steps, 1))
 
 
+def _same_notification_state(old, current, *, awaiting_retest_zone: bool) -> bool:
+    if not isinstance(old, list) or not 2 <= len(old) <= len(current):
+        return False
+    if old[:2] != current[:2]:
+        return False
+    if len(old) >= 3 and old[2] != current[2]:
+        # Before the pivot locks a tradable zone, crossing the observation
+        # zone can alternate these internal labels without changing the plan.
+        ordinary_waits = {'waiting_timing_trigger', 'wait_entry_zone',
+                          'waiting_entry_zone', 'waiting_pullback', 'wait_15m_confirmation',
+                          'waiting_15m_confirmation'}
+        if not (awaiting_retest_zone and current[0] == 'PENDING'
+                and old[2] in ordinary_waits and current[2] in ordinary_waits):
+            return False
+    # Legacy records predate the pivot and revision fields. An actual new
+    # level still warrants a notification when upgrading one of those records.
+    padded = old + [None] * (len(current) - len(old))
+    return padded[3:] == current[3:]
+
+
 def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
     import json
     from datetime import datetime, timezone
-    from pipeline_utils import atomic_write_json, parse_utc
+    from pipeline_utils import atomic_write_json
     from telegram_delivery import TelegramClient, read_config
     path = directory / 'timing_notification_state.json'
     previous = json.loads(path.read_text()) if path.exists() else {}
     client = None
     send_failure = None
-    # Check time-sensitive quotes before non-urgent reminders. A slow send
+    # Check time-sensitive quotes before non-urgent updates. A slow send
     # must not lend its timestamp to the next candidate.
     for row in sorted(payload.get('candidates', []), key=lambda item: item.get('status') != 'READY'):
         if not row.get('timing_plan') or not row.get('last_checked_utc'):
@@ -584,13 +619,10 @@ def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
         if (row.get('timing_plan') or {}).get('timing_version') in REVISED_PLAN_VERSIONS:
             current.append((row.get('entry_zone_revision') or {}).get('revision_id'))
         old = previous.get(key)
-        # Notify when a previously unknown pivot appears or a known pivot changes.
-        # Older records did not track the price: migrate quietly if it is absent.
         old_state = old.get('state') if isinstance(old, dict) else old
-        if isinstance(old_state, list) and len(old_state) in {2, 3}:
-            state_changed = old_state != current[:len(old_state)] or current[3] is not None
-        else:
-            state_changed = old_state != current
+        awaiting_zone = (row['timing_plan'].get('zone_policy') == 'confirmed_pivot_retest'
+                         and not row.get('entry_zone_revision'))
+        state_changed = not _same_notification_state(old_state, current, awaiting_retest_zone=awaiting_zone)
         last_sent = old.get('sent_at') if isinstance(old, dict) else None
         old_code = old.get('verdict_code') if isinstance(old, dict) else None
         source_matches = bool(payload.get('execution_id') and payload.get('signal_bar_close_utc')
@@ -600,9 +632,7 @@ def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
         # A legacy READY receipt cannot establish that a fresh, positive
         # verdict was actually delivered. Reconfirm it once on a fresh quote.
         changed = state_changed or (old_code != decision[0] if old_code else decision[0] == 'READY')
-        due = bool(last_sent and row['status'] == 'PENDING'
-                   and (now - parse_utc(last_sent)).total_seconds() >= 3600)
-        if not changed and not due:
+        if not changed:
             if old_state != current or not old_code:
                 previous[key] = {'state': current, 'verdict_code': decision[0],
                                  'sent_at': last_sent or now.isoformat()}
@@ -620,10 +650,10 @@ def _notify_changes(directory: Path, payload: Mapping[str, Any]) -> None:
                 break
         now = datetime.now(timezone.utc)
         decision = _notification_decision(row, observed_at=now, source_matches=source_matches)
-        if not state_changed and not due and decision[0] == old_code:
+        if not state_changed and (decision[0] == old_code or (not old_code and decision[0] != 'READY')):
             continue
         try:
-            client.send_html(config['chat_id'], _format_timing_decision(row, decision, reminder=not changed))
+            client.send_html(config['chat_id'], _format_timing_decision(row, decision, reminder=False))
         except Exception as exc:
             # Keep the old receipt. Retry with new evidence via the monitor.
             send_failure = exc

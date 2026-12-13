@@ -158,6 +158,64 @@ class ExitArchiveTests(unittest.TestCase):
                          ['2.12.0', '2.13.0', '2.14.0', '2.15.0', STRATEGY_VERSION])
         self.assertTrue(all(g['comparison']['n'] == 1 for g in groups))
 
+    def _prior_observation(self):
+        from research_experiment import attach_experiment
+        row = deepcopy(self.row)
+        for field in ('experiment', 'experiment_id', 'experiment_provenance'):
+            row.pop(field, None)
+        row['strategy_version'] = row['lifecycle']['strategy_version'] = '2.12.0'
+        row['lifecycle']['signal_id'] = 'prior:' + canonical_sha256('2.12.0')
+        row['candidate_id'] = 'prior'
+        row = attach_experiment(row)
+        record_observations(self.signals, {'candidates': [row]})
+        return row
+
+    def test_prior_ready_settles_once_and_never_enters_current_calibration(self):
+        prior = self._prior_observation()
+        later = (self.at+timedelta(minutes=15)).isoformat()
+        record_observations(self.signals, {'candidates': [
+            dict(prior, quote_observed_utc=later, last_checked_utc=later)]})
+        with patch('strategy_research.fetch_futures_klines', return_value=self.bars) as fetch, \
+             patch('strategy_research.fetch_funding_history', return_value=[]):
+            early = run_research(self.root, now=self.at+timedelta(hours=24))
+            self.assertEqual(early['prior_ready_settlement']['pending_24h'], 1)
+            fetch.assert_not_called()
+            with patch('strategy_research.MAX_FETCH_ITEMS', 0):
+                deferred = run_research(self.root, now=self.now)
+                self.assertEqual(deferred['prior_ready_settlement']['errors'], {'FETCH_DEFERRED':1})
+                self.assertEqual(deferred['failures_or_pending'], {})
+                fetch.assert_not_called()
+            settled = run_research(self.root, now=self.now)
+            repeat = run_research(self.root, now=self.now)
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(fetch.call_args.kwargs['start_ms'], timestamp(prior['quote_observed_utc']))
+        self.assertEqual(settled['prior_ready_settlement']['completed'], 1)
+        self.assertEqual(repeat['prior_ready_settlement']['due'], 0)
+        for result in (settled, repeat):
+            self.assertEqual(result['current_version_completed_outcomes'], 1)
+            self.assertEqual(result['completed_outcomes'], 1)
+            self.assertFalse(result['promotion_allowed'])
+        matched = run(self.root, now=self.now)
+        self.assertEqual(matched['status'], 'complete')
+        self.assertEqual(len(matched['experiments']), 2)
+        self.assertEqual(matched['experiments'][prior['experiment_id']]['comparison']['strategy_version'], '2.12.0')
+
+    def test_verified_legacy_key_remains_read_only(self):
+        row = self._prior_observation()
+        out = replay(row, self.bars, [], int(self.now.timestamp()*1000))
+        legacy = {k:v for k,v in out.items() if not k.startswith('experiment')}
+        key = canonical_sha256([out['model_version'],row['candidate_id'],out['entry_ms']])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            legacy['input_digest'] = db.execute('SELECT id FROM research_inputs').fetchone()[0]
+            db.execute('INSERT INTO replay_outcomes VALUES(?,?,?,?,?,?)',
+                       (key, out['model_version'], out['signal_id'], out['entry_ms'],
+                        out['exit_ms'], json.dumps(legacy)))
+        before = self.db.read_bytes()
+        matched = run(self.root, now=self.now)
+        self.assertEqual(matched['status'], 'complete')
+        self.assertEqual(len(matched['experiments']), 2)
+        self.assertEqual(self.db.read_bytes(), before)
+
     def test_missing_inputs_are_never_created(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(sqlite3.OperationalError):

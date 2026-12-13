@@ -1,0 +1,17 @@
+{
+  "mode": "paper",
+  "enabled": false,
+  "submit_orders": false,
+  "leverage": 10,
+  "max_margin_usdt": "100",
+  "max_notional_usdt": "1000",
+  "max_risk_usdt": "5",
+  "max_daily_loss_usdt": "20",
+  "max_open_positions": 1,
+  "max_signal_age_seconds": 90,
+  "max_quote_age_seconds": 10,
+  "max_spread_bps": "20",
+  "max_slippage_bps": "20",
+  "fee_bps": "5",
+  "poll_seconds": 5
+}
