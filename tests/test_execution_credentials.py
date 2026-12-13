@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,9 @@ import execution_credentials as credentials
 
 
 DUMMY_VALUES = {'api_key': 'dummy-testnet-key-only', 'api_secret': 'dummy-testnet-secret-only'}
+# Docker's Python lives outside os.defpath. Supply only the interpreter
+# directory and system utilities, without inheriting the caller's environment.
+FIXTURE_PATH = os.pathsep.join((str(Path(sys.executable).parent), os.defpath))
 
 
 class CredentialSetupTests(unittest.TestCase):
@@ -115,7 +119,7 @@ class CredentialTransferTests(unittest.TestCase):
 
     def test_printed_remote_command_encrypts_only_dummy_environment_and_round_trips(self):
         # Deliberately do not inherit the real environment or any credentials.
-        environment = {'PATH': os.defpath,
+        environment = {'PATH': FIXTURE_PATH,
                        'BINANCE_TESTNET_API_KEY': DUMMY_VALUES['api_key'],
                        'BINANCE_TESTNET_API_SECRET': DUMMY_VALUES['api_secret']}
         result = subprocess.run(['/bin/sh', '-c', self.prepared['remote_encrypt_command']],
@@ -190,7 +194,7 @@ class CredentialTransferTests(unittest.TestCase):
 
     def test_remote_command_missing_environment_fails_without_secret_output(self):
         result = subprocess.run(['/bin/sh', '-c', self.prepared['remote_encrypt_command']],
-                                env={'PATH': os.defpath}, capture_output=True, timeout=30, check=False)
+                                env={'PATH': FIXTURE_PATH}, capture_output=True, timeout=30, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b'')
         self.assertEqual(result.stderr.strip(), b'TESTNET_CREDENTIAL_ENCRYPTION_FAILED')
