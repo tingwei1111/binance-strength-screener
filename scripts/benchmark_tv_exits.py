@@ -191,6 +191,35 @@ def trade_export(report, path):
     atomic_write_text(path, buffer.getvalue(), encoding='utf-8-sig')
 
 
+def stress_export(report, path):
+    """One row per scenario, preserving the common denominator for each test."""
+    buffer = io.StringIO(newline='')
+    writer = csv.writer(buffer, lineterminator='\n')
+    writer.writerow(['mode', 'scenario', 'slice', 'cost_multiplier', 'exit', 'eligible',
+                     'retained', 'mean_net_r', 'win_rate', 'net_r_per_opportunity',
+                     'mean_delta_vs_retained_1r'])
+
+    def emit(mode, scenario, label, denominator, grid):
+        for multiplier, results in grid.items():
+            for policy, item in results.items():
+                values = [item[k] for k in ('mean_net_r', 'win_rate', 'net_r_per_opportunity',
+                                           'mean_delta_vs_1r')]
+                writer.writerow([mode, scenario, label, multiplier, policy, denominator,
+                                 item['n'], *(None if x is None else round(x, 10) for x in values)])
+
+    for mode, group in report['modes'].items():
+        test = group['stress']
+        emit(mode, 'baseline', '', test['common_n'], test['costs'])
+        emit(mode, 'targets', '', test['targets']['common_n'], test['targets']['costs'])
+        for cap, band in test['cost_caps'].items():
+            emit(mode, 'cost_cap_r', cap, test['common_n'], band['costs'])
+        for field in ('by_month', 'by_symbol'):
+            for label, sides in test[field].items():
+                for side, items in sides.items():
+                    emit(mode, field + '_' + side, label, items['1R']['n'], {'1x': items})
+    atomic_write_text(path, buffer.getvalue(), encoding='utf-8-sig')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--market-dir', type=Path, required=True,
@@ -204,6 +233,7 @@ def main():
     result = benchmark(args.market_dir, include_trades=args.include_trades)
     if args.include_trades:
         trade_export(result, args.output.with_suffix('.csv'))
+        stress_export(result, args.output.with_suffix('.stress.csv'))
     atomic_write_json(args.output, result)
     print(json.dumps({mode: {key: result['modes'][mode][key] for key in
                              ('n', 'common_n', 'ambiguous_n', 'excluded_by_time')} for mode in MODES}))

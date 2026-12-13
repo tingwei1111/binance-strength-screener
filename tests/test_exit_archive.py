@@ -68,6 +68,11 @@ class ExitArchiveTests(unittest.TestCase):
         self.assertEqual(result['n'], 1)
         self.assertEqual(result['common']['1R']['exit_reasons'], {'TARGET_1R': 1})
         self.assertEqual(result['common']['2R']['exit_reasons'], {'TIME_24H': 1})
+        stress = result['stress']
+        self.assertEqual(stress['common_n'], 1)
+        self.assertLess(stress['costs']['2x']['1R']['mean_net_r'],
+                        result['common']['1R']['mean_net_r'])
+        self.assertFalse(stress['promotion_allowed'])
         json.dumps(report, allow_nan=False)
 
     def test_missing_earlier_quote_does_not_fall_forward_to_labelled_quote(self):
@@ -78,6 +83,43 @@ class ExitArchiveTests(unittest.TestCase):
         group = report['experiments'][self.row['experiment_id']]
         self.assertEqual(len(group['missing_mature_signals']), 1)
         self.assertIsNone(group['comparison'])
+
+    def test_scheduled_stress_has_same_numbers_and_no_raw_trades(self):
+        from scheduler import refresh_exit_stress
+        refresh_exit_stress(self.root)
+        scheduled = json.loads((self.root / 'exit_stress_report.json').read_text())
+        self.assertEqual(scheduled['status'], 'complete')
+        self.assertTrue(scheduled['compact'])
+        key = self.row['experiment_id']
+        actual = scheduled['experiments'][key]['comparison']
+        expected = run(self.root, now=self.now)['experiments'][key]['comparison']
+        self.assertEqual(actual['stress'], expected['stress'])
+        self.assertNotIn('trades', actual)
+        self.assertNotIn('input_digests', actual)
+        self.assertEqual(len(actual['input_manifest_sha256']), 64)
+
+    def test_scheduled_stress_publishes_gap_then_invalidates_stale_success(self):
+        from scheduler import refresh_exit_stress
+        earlier = (self.at-timedelta(minutes=15)).isoformat()
+        self.add(quote_observed_utc=earlier, last_checked_utc=earlier)
+        path = self.root / 'exit_stress_report.json'
+        refresh_exit_stress(self.root)
+        self.assertEqual(json.loads(path.read_text())['status'], 'incomplete_data')
+        self.db.unlink()
+        refresh_exit_stress(self.root)
+        report = json.loads(path.read_text())
+        self.assertEqual(report['status'], 'error')
+        self.assertFalse(report['promotion_allowed'])
+        self.assertFalse(self.db.exists())
+
+    def test_empty_ledger_has_no_ready_or_returns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in (self.signals, self.db):
+                with closing(sqlite3.connect(Path(folder) / path.name)):
+                    pass
+            empty = run(Path(folder), compact=True)
+        self.assertEqual(empty['status'], 'no_ready')
+        self.assertEqual(empty['experiments'], {})
 
     def test_unmatured_does_not_leak_archived_prices(self):
         report = run(self.root, now=self.at+timedelta(hours=24))
@@ -95,7 +137,7 @@ class ExitArchiveTests(unittest.TestCase):
         from research_experiment import attach_experiment
         with closing(sqlite3.connect(self.db)) as db, db:
             digest = db.execute('SELECT id FROM research_inputs').fetchone()[0]
-            for v in ('2.12.0', '2.13.0'):
+            for v in ('2.12.0', '2.13.0', '2.14.0'):
                 row = deepcopy(self.row)
                 for field in ('experiment', 'experiment_id', 'experiment_provenance'):
                     row.pop(field, None)
@@ -113,7 +155,7 @@ class ExitArchiveTests(unittest.TestCase):
         report = run(self.root, now=self.now)
         groups = list(report['experiments'].values())
         self.assertEqual(sorted(g['comparison']['strategy_version'] for g in groups),
-                         ['2.12.0', '2.13.0', '2.14.0'])
+                         ['2.12.0', '2.13.0', '2.14.0', STRATEGY_VERSION])
         self.assertTrue(all(g['comparison']['n'] == 1 for g in groups))
 
     def test_missing_inputs_are_never_created(self):

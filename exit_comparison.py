@@ -1,4 +1,4 @@
-"""V2.14 paired, offline exit research. Each observation risks one price R.
+"""V2.14 matched exits and V2.15 stress tests. Each observation risks one price R.
 
 No portfolio allocation, data fetching, signal generation or policy promotion.
 The caller supplies one captured quote per signal, a complete closed 5m path
@@ -7,7 +7,7 @@ through the 24h boundary and the corresponding funding history.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 import math
 from random import Random
 from typing import Any
@@ -21,6 +21,14 @@ from strategy_research import (
 MODEL = 'matched-exits-v1'
 POLICIES = {'1R': 1.0, '1.5R': 1.5, '2R': 2.0, 'half_trail': 1.0}
 BANDS = ('<=0.10R', '(0.10,0.20]R', '>0.20R')
+STRESS_MODEL = 'exit-stress-v1'
+# These grids are declared before any history is inspected. Keep the four
+# original policies and their common sample independent of the extra targets.
+_NEIGHBORS = {'0.75R': .75, '1.25R': 1.25, '1.75R': 1.75, '2.25R': 2.25}
+_MULTIPLES = {**POLICIES, **_NEIGHBORS}
+_FIXED = tuple(p for p in sorted(_MULTIPLES, key=_MULTIPLES.get) if p != 'half_trail')
+_COST_MULTIPLIERS = (1, 1.5, 2)
+_COST_CAPS = (.10, .15, .20, .25, .30)
 
 
 def _number(raw: Any) -> float:
@@ -92,7 +100,7 @@ def _cohort(row: dict) -> tuple:
 def _simulate(policy: str, start: int, entry: float, stop: float,
               path: list[dict], funding: list[dict]) -> dict:
     risk = entry - stop
-    target = _number(entry + POLICIES[policy] * risk)
+    target = _number(entry + _MULTIPLES[policy] * risk)
     split = policy == 'half_trail'
     legs = []
     ambiguous = False
@@ -191,6 +199,101 @@ def weekly_deltas(trades: list[dict], *, draws=2000) -> dict:
     return result
 
 
+def _stress_totals(rows: list[dict], policies: tuple, multiplier: float) -> dict:
+    """Keep wins and sums additive so a leave-one-out pass stays linear."""
+    totals = {}
+    for policy in policies:
+        returns = []
+        for row in rows:
+            outcome = row[policy]
+            # Entry fill already embeds entry impact. Escalate just the two
+            # commissions and the modeled exit impact, never historic funding.
+            extra = (multiplier - 1) * (outcome['fees_r'] + outcome['exit_slippage_r'])
+            returns.append(_number(outcome['net_r'] - extra))
+        wins = sum(r > 0 for r in returns)
+        total = math.fsum(returns)
+        # Keep the rounding remainder before subtracting a dominant group.
+        returns.append(-total)
+        totals[policy] = (wins, total, math.fsum(returns))
+    return totals
+
+
+def _stress_stats(totals: dict, n: int, opportunities: int) -> dict:
+    stats = {}
+    for policy, (wins, total, _) in totals.items():
+        stats[policy] = {
+            'n': n, 'mean_net_r': total / n if n else None,
+            'win_rate': wins / n if n else None,
+            'net_r_per_opportunity': total / opportunities if opportunities else None,
+            'mean_delta_vs_1r': (total - totals['1R'][1]) / n if n else None,
+        }
+    return stats
+
+
+def _cost_grid(rows: list[dict], *, policies=tuple(POLICIES), opportunities=None) -> dict:
+    denominator = len(rows) if opportunities is None else opportunities
+    return {f'{m}x': _stress_stats(_stress_totals(rows, policies, m), len(rows), denominator)
+            for m in _COST_MULTIPLIERS}
+
+
+def _slices(common: list[dict], totals: dict, key) -> dict:
+    """At base costs, remove one whole symbol or month at a time."""
+    groups = defaultdict(list)
+    for trade in common:
+        groups[key(trade)].append(trade['policies'])
+    result = {}
+    for label, rows in sorted(groups.items()):
+        only = _stress_totals(rows, tuple(POLICIES), 1)
+        without = {}
+        for policy, (wins, total, remainder) in totals.items():
+            hits, part, residual = only[policy]
+            net = math.fsum((total, remainder, -part, -residual))
+            without[policy] = (wins - hits, net, 0.)
+        remaining = len(common) - len(rows)
+        result[label] = {
+            'only': _stress_stats(only, len(rows), len(rows)),
+            'without': _stress_stats(without, remaining, remaining),
+        }
+    return result
+
+
+def _stress(common: list[dict], target_rows: list[dict], total: int) -> dict:
+    n = len(common)
+    rows = [t['policies'] for t in common]
+    costs = _cost_grid(rows)
+    totals = _stress_totals(rows, tuple(POLICIES), 1)
+    caps = {}
+    for cap in _COST_CAPS:
+        # This selection remains frozen even when realized costs are doubled.
+        kept = [t['policies'] for t in common if t['estimated_cost_r'] <= cap]
+        grid = _cost_grid(kept, opportunities=n)
+        for scenario, results in grid.items():
+            for item in results.values():
+                item['delta_vs_all_1r_per_opportunity'] = (
+                    item['net_r_per_opportunity'] - costs[scenario]['1R']['mean_net_r']
+                    if n else None)
+        caps[f'{cap:.2f}'] = {
+            'retained_n': len(kept), 'retention_pct': 100 * len(kept) / n if n else None,
+            'costs': grid,
+        }
+    return {
+        'model': STRESS_MODEL, 'promotion_allowed': False, 'common_n': n,
+        'scope': 'Exploratory matched net R, no strategy selection or portfolio sizing.',
+        'cost_method': 'Multiply fees on both sides and exit impact. Preserve entry fill and funding.',
+        'cap_method': 'Freeze estimated cost <= cap before shocks. Skipped signals contribute zero '
+                      'to net_r_per_opportunity. mean_delta_vs_1r compares retained signals only.',
+        'costs': costs, 'cost_caps': caps,
+        'by_month': _slices(common, totals, lambda t: datetime.fromtimestamp(
+            t['entry_ms'] / 1000, timezone.utc).strftime('%Y-%m')),
+        'by_symbol': _slices(common, totals, lambda t: t['symbol']),
+        'targets': {
+            'scope': 'Fixed targets on the joint unambiguous sample over all eight exits.',
+            'common_n': len(target_rows), 'ambiguous_n': total - len(target_rows),
+            'costs': _cost_grid(target_rows, policies=_FIXED),
+        },
+    }
+
+
 def compare_exits(samples: list[dict]) -> dict:
     """Pair four outcomes per unique signal; reject bad inputs before reporting.
 
@@ -199,6 +302,7 @@ def compare_exits(samples: list[dict]) -> dict:
     Input path errors fail the comparison rather than silently dropping trades.
     """
     trades, seen, cohort = [], set(), None
+    target_rows = []
     for index, sample in enumerate(samples):
         try:
             signal, start, entry, stop, path, funding = _inputs(sample)
@@ -215,10 +319,15 @@ def compare_exits(samples: list[dict]) -> dict:
             cost = _number(entry * (2 * FEE_RATE + EXIT_SLIPPAGE) / (entry - stop))
             band = BANDS[0] if cost <= .10 else BANDS[1] if cost <= .20 else BANDS[2]
             outcomes = {p: _simulate(p, start, entry, stop, path, funding) for p in POLICIES}
+            ambiguous = any(o['execution_ambiguous'] for o in outcomes.values())
+            if not ambiguous:
+                neighbors = {p: _simulate(p, start, entry, stop, path, funding) for p in _NEIGHBORS}
+                if not any(o['execution_ambiguous'] for o in neighbors.values()):
+                    target_rows.append({**outcomes, **neighbors})
             trades.append({'signal_id': signal, 'candidate_id': row['candidate_id'],
                            'symbol': row['symbol'], 'entry_ms': start, 'entry_price': entry,
                            'initial_stop': stop, 'estimated_cost_r': cost, 'cost_band': band,
-                           'ambiguous': any(o['execution_ambiguous'] for o in outcomes.values()),
+                           'ambiguous': ambiguous,
                            'policies': outcomes})
         except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError) as exc:
             raise ValueError(f'sample[{index}]: {exc}') from exc
@@ -233,6 +342,7 @@ def compare_exits(samples: list[dict]) -> dict:
         'n': len(trades), 'common_n': len(common), 'ambiguous_n': len(trades) - len(common),
         'common': _summary(common), 'all_stop_first': _summary(trades),
         'paired_week_bootstrap': weekly_deltas(common),
+        'stress': _stress(common, target_rows, len(trades)),
         'cost_bands': {b: _summary([t for t in common if t['cost_band'] == b]) for b in BANDS},
         'trades': trades,
     }

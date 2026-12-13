@@ -1,7 +1,7 @@
 name: Offline screener tests
 on:
   push:
-    branches: ['codex/v2.13-v2.14-replay']
+    branches: ['codex/v2.13-v2.14-replay', 'codex/v2.15-v2.16-research']
   pull_request:
     paths: ['**.py', 'rust/**', 'Dockerfile', 'requirements.txt', '.github/workflows/screener-tests.yml']
 permissions:

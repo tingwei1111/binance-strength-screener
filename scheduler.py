@@ -253,6 +253,28 @@ def run_strategy_research() -> None:
     if result.returncode:
         raise RuntimeError(f'research job failed: {result.returncode}')
     run_waiting_research()
+    refresh_exit_stress(PROJECT_DIR / 'data')
+
+
+def refresh_exit_stress(directory: Path) -> None:
+    """Run after the existing 4h research job. A gap is not a failed scan."""
+    report = directory / 'exit_stress_report.json'
+    try:
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_DIR / 'scripts' / 'compare_exits.py'),
+             '--directory', str(directory), '--output-dir', str(directory), '--compact'],
+            cwd=PROJECT_DIR, timeout=180, capture_output=True)
+        # Exit 3 is a valid coverage report, including missing mature quotes.
+        if result.returncode not in (0, 3):
+            raise RuntimeError(f'exit stress failed ({result.returncode})')
+        if result.returncode == 3:
+            logging.warning('Incomplete READY archive. See exit_stress_report.json for coverage.')
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        # Do not leave yesterday's successful result on screen or retry deliveries.
+        atomic_write_json(report, {'status': 'error', 'error_type': type(exc).__name__,
+                                   'as_of': datetime.now(ZoneInfo('UTC')).isoformat(),
+                                   'promotion_allowed': False, 'experiments': {}})
+        logging.warning('Exit stress unavailable (%s)', type(exc).__name__)
 
 
 def run_waiting_research() -> None:

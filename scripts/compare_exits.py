@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline V2.14 comparison of first READY quotes from the two research databases."""
+"""Offline matched exits and cost/target stress for archived first READY quotes."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,7 @@ import sys
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from exit_comparison import MODEL, compare_exits
+from exit_comparison import MODEL, STRESS_MODEL, compare_exits
 from pipeline_utils import atomic_write_json, canonical_sha256
 from research_experiment import attach_experiment, replay_contract, same_experiment
 from strategy_policy import ONE_R_STRATEGY_VERSIONS, row_strategy_version
@@ -33,6 +33,12 @@ def first_ready(db, cutoff):
     """Freeze the first READY before looking at outcome availability or P&L."""
     counts = Counter()
     first = {}
+    # The scheduler can run before any candidate has created the ledger.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_observations'").fetchone():
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                      "AND name NOT IN ('lifecycle_signals', 'lifecycle_events')").fetchone():
+            raise ValueError('MISSING_OBSERVATIONS_TABLE')
+        return first, Counter(unique_signals=0)
     for (payload,) in db.execute('SELECT payload FROM entry_observations ORDER BY at, rowid'):
         row = json.loads(payload)
         if row.get('status') != 'READY' or row.get('observation_phase') == 'allocation':
@@ -93,7 +99,7 @@ def captured_sample(db, row, start, cutoff):
             'funding_checked': True, 'through_ms': cutoff, 'input_digest': digest}
 
 
-def run(directory: Path, *, now: datetime | None = None) -> dict:
+def run(directory: Path, *, now: datetime | None = None, compact: bool = False) -> dict:
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError('TIMEZONE_REQUIRED')
@@ -120,7 +126,12 @@ def run(directory: Path, *, now: datetime | None = None) -> dict:
             result = None
             if samples and not missing:
                 result = compare_exits(samples)
-                result['input_digests'] = [s['input_digest'] for s in samples]
+                if compact:
+                    result.pop('trades')
+                    result['input_manifest_sha256'] = canonical_sha256(
+                        [[s['row']['candidate_id'], s['input_digest']] for s in samples])
+                else:
+                    result['input_digests'] = [s['input_digest'] for s in samples]
             reports[experiment] = {
                 'experiment': entries[0][2]['experiment'], 'unique_signals': len(entries),
                 'pending_24h': pending, 'missing_mature_signals': missing,
@@ -130,7 +141,8 @@ def run(directory: Path, *, now: datetime | None = None) -> dict:
     status = ('incomplete_data' if counts['quarantined'] or any(r['missing_mature_signals'] for r in reports.values())
               else 'complete' if any(r['comparison'] for r in reports.values())
               else 'pending' if reports else 'no_ready')
-    return {'model': MODEL, 'as_of': now.astimezone(timezone.utc).isoformat(), 'status': status,
+    return {'model': MODEL, 'stress_model': STRESS_MODEL, 'compact': compact,
+            'as_of': now.astimezone(timezone.utc).isoformat(), 'status': status,
             'population': 'First observed READY per signal, not proof of message delivery or execution',
             'promotion_allowed': False, 'audit': dict(counts), 'experiments': reports}
 
@@ -139,9 +151,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, default=Path('data'))
     parser.add_argument('--output-dir', type=Path, default=Path('output'))
+    parser.add_argument('--compact', action='store_true',
+                        help='Write only aggregate results to exit_stress_report.json')
     args = parser.parse_args()
-    report = run(args.directory)
-    target = args.output_dir / 'matched_exit_comparison.json'
+    report = run(args.directory, compact=args.compact)
+    target = args.output_dir / ('exit_stress_report.json' if args.compact else 'matched_exit_comparison.json')
     atomic_write_json(target, report)
     print(json.dumps({'path': str(target), 'status': report['status'], 'audit': report['audit'],
                       'experiments': {key: {'status': v['status'],
