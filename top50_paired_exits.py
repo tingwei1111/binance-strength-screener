@@ -12,17 +12,17 @@ import time
 
 from binance_rate_limit import research_request_scope
 from derivatives_enrichment import fetch_json, futures_url
-from entry_timing_shadow_settlement import _bars, _funding
+from binance_history_cache import _funding_rows
+from entry_timing_shadow_settlement import _bars
 from execution_risk import number, rounded, STOP_MARGIN_FRACTION
 from pipeline_utils import atomic_write_json, canonical_sha256, exclusive_lock, parse_utc, PipelineBusyError
-from strategy_research import FEE_RATE, EXIT_SLIPPAGE
+from research_accounting import (ACCOUNTING_VERSION, BAR_MS as BAR, DAY_MS as DAY, FEE_RATE,
+                                 EXIT_SLIPPAGE, horizon_ms, settle_exit)
 from top50_direction import BAR_MS as CONFIRM_INTERVAL
 
 VERSION = 'paired-exits-v1'
 DB = 'top50_paired_exits.sqlite3'
 REPORT = 'top50_paired_exits.json'
-BAR = 300_000
-DAY = 86_400_000
 QUOTE_WINDOW = 300_000
 FEE = Decimal(str(FEE_RATE))
 IMPACT = Decimal(str(EXIT_SLIPPAGE))
@@ -190,37 +190,29 @@ def _capture(db, directory, now, clock, get):
 
 
 def _outcome(event, target, bars, funding, horizon):
-    side = event['side']
-    entry, stop = number(event['entry']), number(event['stop'])
-    qty = number(event['quantity'])
-    entry_ms = event['entry_ms']
-    for bar in bars:
-        start, end = bar['open_time'], bar['close_time'] + 1
-        o, h, l, c = (number(bar[k]) for k in ('open','high','low','close'))
-        stopped = l <= stop if side == 1 else h >= stop
-        reached = h >= target if side == 1 else l <= target
-        if not (stopped or reached or end == horizon):
-            continue
-        # No interpolation inside a 5m candle, notably when entry falls partway through.
-        if (stopped or reached) and (start < entry_ms or (stopped and reached)):
-            return ('ambiguous', end, None, None, None, 'partial_entry_bar_or_both_levels_touched')
-        if stopped:
-            price, reason = (min(o, stop) if side == 1 else max(o, stop)), 'stop'
-        elif reached:
-            price, reason = target, 'take_profit'
-        else:
-            price, reason = c, '24h'
-        total_funding = Decimal(0)
-        for f in funding:
-            ts = f['fundingTime']
-            # A funding event inside the exit bar can precede or follow an unknown touch.
-            if reason != '24h' and start < ts < end and ts > entry_ms and number(f['fundingRate']) != 0:
-                return ('ambiguous', end, None, None, None, 'exit_and_funding_order_unknown')
-            if entry_ms < ts < end or (reason == '24h' and ts == end):
-                total_funding += qty * number(f['markPrice']) * number(f['fundingRate']) * side
-        net = qty*(side*(price-entry) - FEE*(entry+price) - IMPACT*price) - total_funding
-        return ('settled', end, str(price), float(net), float(net / number(event['price_risk'])), reason)
-    return None
+    if not bars:
+        return None
+    through = min(horizon, int(bars[-1]['close_time']) + 1)
+    fill = settle_exit(entry_ms=event['entry_ms'], entry_price=event['entry'],
+                       initial_stop=event['stop'], target_price=target,
+                       quantity=event['quantity'], side=event['side'],
+                       bars=bars, funding=funding, through_ms=through)
+    if fill is None:
+        return None
+    if fill.ambiguity:
+        return ('ambiguous', fill.exit_ms, None, None, None, fill.ambiguity)
+    reason = {'STOP': 'stop', 'TARGET': 'take_profit', 'TIME_24H': '24h'}[fill.reason]
+    return ('settled', fill.exit_ms, str(fill.price), float(fill.net),
+            float(fill.net / number(event['price_risk'])), reason)
+
+
+def _funding(payload, symbol, start, end):
+    # Preserve same-timestamp regular and special payments as distinct events.
+    if (not isinstance(payload, list) or len(payload) >= 1000
+            or any(not isinstance(f, dict) or f.get("symbol") != symbol for f in payload)):
+        raise ValueError("FUNDING_RESPONSE_INVALID_OR_TRUNCATED")
+    events = _funding_rows(payload, symbol, start, end)
+    return [events[k] for k in sorted(events)]
 
 
 def _settle(db, now, get):
@@ -229,7 +221,7 @@ def _settle(db, now, get):
         AND (e.entry_ms / ? + 1) * ? <= ? ORDER BY checked,id LIMIT 10""", (BAR, BAR, now)).fetchall()
     for ev in pending:
         start = ev['entry_ms']
-        horizon = ((start + DAY + BAR - 1) // BAR) * BAR
+        horizon = horizon_ms(start)
         end = min(now // BAR * BAR, horizon)
         if end <= start:
             continue
@@ -260,14 +252,20 @@ def _settle(db, now, get):
         db.commit()
 
 
-def _metrics(events):
+def _metrics(events, now):
     filled = [r for r in events if r['entry_ms'] is not None]
-    scored = [r for r in filled if r['status'] == 'settled']
-    reached_one = [r for r in filled if r['reason1'] == 'take_profit']
+    # Settled winners and losers can appear early. Only mark the matched
+    # comparison once *every* member of its entry cohort has had 24h.
+    mature = [r for r in filled if r['entry_ms'] + DAY <= now]
+    scored = [r for r in mature if r['status'] == 'settled'
+              and r['phase1'] == r['phase2'] == 'settled'
+              and r['r1'] is not None and r['r2'] is not None]
+    reached_one = [r for r in mature if r['reason1'] == 'take_profit']
     outcomes_after_one = Counter(r['reason2'] if r['phase2'] == 'settled' else r['phase2']
                                  for r in reached_one)
     return {'confirmed_events': len(events), 'quoted_entries': len(filled),
             'within_20x_entries': sum(r['within_20x'] for r in filled), 'paired_complete': len(scored),
+            'mature_24h': len(mature), 'pending_24h': len(filled)-len(mature),
             'mean_net_r_1r': sum(r['r1'] for r in scored)/len(scored) if scored else None,
             'mean_net_r_2r': sum(r['r2'] for r in scored)/len(scored) if scored else None,
             'two_r_branch_after_one_r_hit': dict(outcomes_after_one),
@@ -277,7 +275,7 @@ def _metrics(events):
 
 def _summary(db, now, started):
     rows = db.execute("""SELECT e.*, x.net_r r1,y.net_r r2,x.reason reason1,y.reason reason2,
-        y.status phase2 FROM events e
+        x.status phase1,y.status phase2 FROM events e
         LEFT JOIN exits x ON x.id=e.id AND x.r=1 LEFT JOIN exits y ON y.id=e.id AND y.r=2""").fetchall()
     members = {}
     all_seen = Counter()
@@ -293,7 +291,8 @@ def _summary(db, now, started):
         if tags:
             key = 'both' if len(tags) == 2 else next(iter(tags))+'_only'
             groups[key].append(row)
-    by_cohort = {cohort:{**_metrics(values), 'last_7d': _metrics([v for v in values if v['confirmed'] >= now-7*DAY])}
+    by_cohort = {cohort:{**_metrics(values, now),
+                         'last_7d': _metrics([v for v in values if v['confirmed'] >= now-7*DAY], now)}
                  for cohort,values in groups.items()}
     latest = {}
     for cohort in COHORTS:
@@ -302,7 +301,8 @@ def _summary(db, now, started):
             latest[cohort] = {'run':scan['run'],'observed_utc':_iso(scan['at_ms']),'plans':scan['plan_count'],
                               'states':json.loads(scan['states'])}
     return {'version':VERSION,'status':'collecting','started_utc':_iso(started),'observed_utc':_iso(now),
-            'can_authorize_execution':False,'unique_events':len(rows),'all_events':_metrics(rows),
+            'can_authorize_execution':False,'unique_events':len(rows),'all_events':_metrics(rows, now),
+            'accounting_version':ACCOUNTING_VERSION,'comparison_rule':'same entry, both settled, age >= 24h',
             'all_detected_memberships':dict(all_seen),'by_cohort':by_cohort,'latest_scans':latest,
             'assumptions':{'unit':'independent signal, same entry/quantity in both exits', 'risk_cap_usdt':float(RISK),
                            'notional_cap_usdt':float(NOTIONAL),'entry':'observed bid/ask, full size at top of book',

@@ -2,6 +2,7 @@ import hashlib
 import json
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -11,6 +12,8 @@ from execution_signals import publish_trade_signals
 from pipeline_utils import atomic_write_json
 from tests import test_execution_signals as fixtures
 import top50_leverage_study as study
+import top50_paired_exits as paired
+import strategy_research as formal
 
 
 def candle(t, op, hi, lo, close):
@@ -75,6 +78,71 @@ class LeverageStudyTests(unittest.TestCase):
         self.assertGreater(float(wick["qty"]), float(four["qty"]))
         with self.assertRaisesRegex(ValueError, "WICK_UNAVAILABLE"):
             study._plan(dict(self.sample, wick=None), "retest_wick_20x")
+
+    def test_same_timestamp_all_slots_use_the_formal_strength_order(self):
+        choices = []
+        with closing(sqlite3.connect(":memory:")) as db:
+            study._init(db, self.now)
+            for rank in range(1, 5):
+                symbol = f"TEST{rank}USDT"
+                key = str(5 - rank)
+                signal = dict(self.sample['signal'], strategy_version='2.16.0', strength_rank=rank,
+                              symbol=symbol, signal_id=key, stop_price="99")
+                payload = dict(self.sample, signal=signal, universe=dict(self.instrument, symbol=symbol))
+                db.execute("INSERT INTO samples VALUES(?,?,?,?)", (key, self.at, key, json.dumps(payload)))
+                choices.append(dict(signal, entry_ms=self.at, exit_ms=self.at+1,
+                                    entry_price=100, initial_stop=99, net_r=1))
+            self.assertEqual(study._process(db, self.at, Prices()), {})
+            selected = [r[0] for r in db.execute("SELECT symbol FROM positions")]
+            expected = formal.independently_select(choices, 0)[0]['symbol']
+            self.assertEqual(expected, 'TEST1USDT')
+            self.assertEqual(selected, [expected] * 3)
+
+    def test_funding_exactly_at_target_candle_end_agrees_with_paired(self):
+        t = self.at // study.STEP * study.STEP
+        raw = candle(t, 100, 110, 100, 105)
+        bars = [dict(open_time=t, close_time=raw[6], open=100, high=110, low=100, close=105)]
+        funding = [dict(fundingTime=t+study.STEP, fundingRate="0.001", markPrice="110")]
+        plan = ("XUSDT", t, json.dumps(dict(fill="100", qty="1", stop="90", target="110")))
+        event = dict(entry_ms=t, side=1, entry="100", quantity="1", stop="90", price_risk="10")
+        a = paired._outcome(event, Decimal("110"), bars, funding, t+study.DAY)
+        b = study._outcome(plan, t+study.STEP, Prices([raw], funding))
+        self.assertAlmostEqual(a[3], 9.73)
+        self.assertAlmostEqual(a[3], b[2])
+
+    def test_frozen_legacy_positions_finish_without_entering_new_results(self):
+        start = self.at // study.STEP * study.STEP
+        plan = json.dumps(dict(fill="100", qty="1", stop="90", target="110"))
+        market = Prices([candle(start, 100, 110, 100, 105)],
+                        [dict(fundingTime=start+study.STEP, fundingRate=".001", markPrice="110")])
+        with closing(sqlite3.connect(self.path / study.LEGACY_DATABASE)) as old:
+            study._init(old, self.now)
+            with old:
+                old.execute("INSERT INTO positions(branch,plan_id,symbol,entry_ms,plan) VALUES(?,?,?,?,?)",
+                            ('original_4x','legacy','TESTUSDT',start,plan))
+                old.execute("INSERT INTO samples VALUES(?,?,?,?)",
+                            ("sample",self.at,"unused",json.dumps(self.sample)))
+            report = study.refresh_leverage_study(self.path, now=self.now + timedelta(minutes=5),
+                                                  market=market)
+            self.assertEqual(report['legacy_settlement']['pending'], 0)
+            self.assertFalse(report['legacy_settlement']['included_in_current_study'])
+            self.assertEqual(report['captured_quotes'], 0)
+            self.assertEqual(report['scenarios']['original_4x']['entries'], 0)
+            self.assertIsNone(report['scenarios']['original_4x']['net_usdt'])
+            self.assertEqual(old.execute("SELECT plan_id,net FROM positions").fetchall(), [('legacy',9.62)])
+            self.assertEqual(old.execute("SELECT count(*) FROM decisions").fetchone()[0], 0)
+            study.refresh_leverage_study(self.path, now=self.now + timedelta(days=1), market=Prices())
+            self.assertEqual(old.execute("SELECT plan_id,net FROM positions").fetchall(), [('legacy',9.62)])
+
+    def test_equal_rank_uses_symbol_candidate_and_then_id_not_hash(self):
+        def key(at, rank, sym, candidate_id, sample_id):
+            signal = dict(strategy_version='2.16.0', symbol=sym, candidate_id=candidate_id,
+                          strength_rank=rank)
+            return study._selection_key(('plan', sample_id, at, {'signal': signal}))
+        self.assertLess(key(1,None,'Z','z','z'), key(2,1,'A','a','a'))
+        self.assertLess(key(1,'2','Z','z','z'), key(1,False,'A','a','a'))
+        self.assertLess(key(1,2,'A','z','z'), key(1,2,'Z','a','a'))
+        self.assertLess(key(1,2,'A','a','z'), key(1,2,'A','z','a'))
 
     def test_slot_allocation_retries_and_post_ready_settlement(self):
         db = sqlite3.connect(":memory:")
@@ -184,6 +252,7 @@ class LeverageStudyTests(unittest.TestCase):
         now = fixture.now
         for row in (fixture.pending["candidates"][0], fixture.ready["candidates"][0]):
             row.update(
+                strength_rank=7,
                 execution_depth={
                     "T": int(now.timestamp() * 1000) - 10,
                     "asks": [["103.4", "88"]],
@@ -226,6 +295,10 @@ class LeverageStudyTests(unittest.TestCase):
         self.assertEqual(first["snapshot_ready"], 1)
         report = study.refresh_leverage_study(self.path, now=now, market=Prices())
         self.assertEqual(report["captured_quotes"], 1)
+        with closing(sqlite3.connect(self.path / study.DATABASE)) as db:
+            sample = json.loads(db.execute("SELECT payload FROM samples").fetchone()[0])
+            self.assertEqual(sample["signal"]["strength_rank"], 7)
+            self.assertEqual(sample["signal"]["candidate_id"], item["candidate_id"])
         self.assertEqual(report["scenarios"]["retest_wick_20x"]["entries"], 1)
         self.assertEqual(report["scenarios"]["original_20x"]["entries"], 0)
         universe.write_text("{}")

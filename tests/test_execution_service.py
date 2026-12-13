@@ -372,7 +372,8 @@ class TestExecutionService(unittest.TestCase):
 
     def test_entry_timeout_restart_queries_and_never_resubmits(self):
         self.exchange.entry_raises_after_accept = True
-        self.assertEqual(self.service.process(self.signal), 'ENTRY_UNKNOWN')
+        with patch.object(self.exchange, 'query_order', side_effect=ExchangeError('delayed', status=503)):
+            self.assertEqual(self.service.process(self.signal), 'ENTRY_UNKNOWN')
         self.assertEqual(len(self.exchange.entries()), 1)
         self.reopen()
         self.service.reconcile()
@@ -398,9 +399,11 @@ class TestExecutionService(unittest.TestCase):
     def test_missing_query_price_stays_unknown_until_confirmed_without_resubmission(self):
         self.exchange.entry_result_omits_price = True
         self.exchange.query_result_omits_price = True
+        self.exchange.trade_override = []
         self.assertEqual(self.service.process(self.signal), 'ENTRY_UNKNOWN')
         self.assertNotIn('entry_price', self.row())
-        self.assertEqual(self.exchange.writes('new_algo_order'), [])
+        self.assertTrue(self.row()['stop_confirmed'])
+        self.assertEqual([x['type'] for x in self.exchange.writes('new_algo_order')], ['STOP_MARKET'])
         self.assertEqual(len(self.exchange.entries()), 1)
         self.exchange.query_result_omits_price = False
         self.reopen()

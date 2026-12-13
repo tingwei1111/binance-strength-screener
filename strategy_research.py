@@ -24,13 +24,10 @@ from research_experiment import (attach_experiment, bind_legacy_outcome, current
     select_experiment, same_experiment, validated_experiment, replay_contract,
     CURRENT_REPLAY_MODEL, make_experiment)
 from strategy_policy import ONE_R_STRATEGY_VERSIONS, row_strategy_version
+from research_accounting import BAR_MS, DAY_MS as HORIZON_MS, FEE_RATE, EXIT_SLIPPAGE
 
 MODEL_VERSION = CURRENT_REPLAY_MODEL
-BAR_MS = 300000
-HORIZON_MS = 24 * 3600000
 VARIANTS = {'baseline': 0, 'quality_70': 70, 'quality_80': 80}
-FEE_RATE = .0005
-EXIT_SLIPPAGE = .0015
 MAX_FETCH_ITEMS = 50
 
 
@@ -132,6 +129,7 @@ def excursions(bars: list[dict[str, Any]], entry_ms: int, exit_ms: int,
 
 def funding_cost(events: Iterable[Mapping[str, Any]], start_ms: int, end_ms: int,
                  quantity: float) -> float:
+    """Frozen replay-cost-v1 contract. New fixed exits use research_accounting instead."""
     total = 0.0
     for event in events:
         if start_ms < int(event['fundingTime']) <= end_ms:

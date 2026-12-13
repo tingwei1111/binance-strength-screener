@@ -26,6 +26,9 @@ class ForwardStudyIntegration(unittest.TestCase):
             stack.enter_context(patch('top50_leverage_study.refresh_leverage_study', return_value={'status': 'busy'}))
             settle = stack.enter_context(patch('top50_paired_exits.refresh_paired_exits',
                                                return_value={'status': 'collecting'}))
+            stack.enter_context(patch('top50_quality_shadow.refresh_quality_shadow', side_effect=ValueError()))
+            validate = stack.enter_context(patch('top50_walk_forward.refresh_validation',
+                                                 return_value={'status': 'collecting'}))
             with self.assertLogs(level='ERROR'):
                 summary = studies.run_studies(self.root, origin='scheduled_15m')
         settle.assert_called_once_with(self.root, {'top50': top})
@@ -33,6 +36,9 @@ class ForwardStudyIntegration(unittest.TestCase):
         saved = json.loads((self.root / 'top50_forward_studies.json').read_text())
         self.assertEqual(summary, saved)
         diagnostics.assert_called_once_with(self.root)
+        validate.assert_called_once_with(self.root)
+        self.assertEqual(saved['quality_shadow']['status'], 'error')
+        self.assertEqual(saved['walk_forward']['status'], 'collecting')
         self.assertEqual(saved['diagnostics']['execution_id'], 'verified')
         self.assertFalse(saved['can_authorize_execution'])
         self.assertIn('弱勢 25 本輪資料狀態 error', (self.root / 'top50_forward_studies.md').read_text())

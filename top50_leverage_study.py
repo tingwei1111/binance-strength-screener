@@ -20,11 +20,14 @@ from execution_service import spread_bps
 from execution_signals import SUPPORTED_STRATEGY_VERSIONS, load_verified_signals
 from pipeline_utils import atomic_write_json, canonical_sha256, exclusive_lock, parse_utc, PipelineBusyError
 from strategy_policy import CURRENT_STRATEGY_VERSION
-from strategy_research import FEE_RATE, EXIT_SLIPPAGE, funding_cost
+from research_accounting import (ACCOUNTING_VERSION, DAY_MS as DAY, FEE_RATE, EXIT_SLIPPAGE,
+                                 horizon_ms, settle_exit)
+from strategy_research import frozen_strength_rank, funding_cost, portfolio_order_key
 
 BRANCHES = {"original_4x": 4, "original_20x": 20, "retest_wick_20x": 20}
-DAY = 86400000
-DATABASE = "top50_leverage_study.sqlite3"
+STUDY = "prospective-leverage-v2.18"
+DATABASE = "top50_leverage_study_v218.sqlite3"
+LEGACY_DATABASE = "top50_leverage_study.sqlite3"
 REPORT = "top50_leverage_study.json"
 
 
@@ -106,7 +109,9 @@ def _capture(directory, db, now, start):
     if version not in SUPPORTED_STRATEGY_VERSIONS or any(s["strategy_version"] != version for s in signals):
         raise ValueError("INCOMPATIBLE_LEVERAGE_STUDY_VERSION")
     checked = feed["checked_utc"]
-    rows = {r["plan_id"]: r for r in ready["candidates"]}
+    rows = {(r["plan_id"], r["symbol"]): r for r in ready["candidates"]}
+    if len(rows) != len(ready["candidates"]):
+        raise ValueError("DUPLICATE_READY_ORDER_EVIDENCE")
     active = [s for s in signals if parse_utc(s["observed_at"]) >= start and not s["test_only"]]
     if active:
         universe = _matched_json(
@@ -116,14 +121,18 @@ def _capture(directory, db, now, start):
             raise ValueError("UNIVERSE_GENERATION_MISMATCH")
         symbols = {r["symbol"]: r for r in universe["symbols"]}
     for signal in active:
-        row = rows[signal["plan_id"]]
+        row = rows[signal["plan_id"], signal["symbol"]]
         symbol = symbols.get(signal["symbol"], {})
         try:
             wick = _wick(directory, row)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError):
             wick = None
         evidence = {
-            "signal": signal,
+            # Freeze the same-time ordering evidence from the verified READY
+            # snapshot. Never infer historical ranks from the latest scan.
+            "signal": dict(signal, strength_rank=frozen_strength_rank(row),
+                           candidate_id=row.get("candidate_id")),
+            "selection_id": (row.get("lifecycle") or {}).get("signal_id") or signal["signal_id"],
             "depth": row.get("execution_depth"),
             "universe": symbol,
             "wick": wick,
@@ -223,6 +232,28 @@ class _Public:
 
 def _outcome(position, cutoff, market):
     symbol, start, blob = position
+    plan = json.loads(blob)
+    first = start // STEP * STEP
+    end = min(horizon_ms(start), cutoff // STEP * STEP)
+    if end <= first:
+        return None
+    result = settle_exit(entry_ms=start, entry_price=plan["fill"], initial_stop=plan["stop"],
+                         target_price=plan["target"], quantity=plan["qty"], symbol=symbol,
+                         bars=market.bars(symbol, first, end), through_ms=end, reserve_partial=True,
+                         funding=lambda until: market.funding(symbol, start, until))
+    if result is None:
+        return None
+    if result.ambiguity:
+        return result.exit_ms, "AMBIGUOUS", None, {"reason": result.ambiguity}
+    label = "TARGET_1R" if result.reason == "TARGET" else result.reason
+    return result.exit_ms, label, float(result.net), dict(
+        exit_price=str(result.price), fees=str(result.fees), exit_slippage=str(result.slip),
+        funding=str(result.funding), accounting_version=ACCOUNTING_VERSION)
+
+
+def _legacy_outcome(position, cutoff, market):
+    """Finish only previously open v1 slots with the original inclusive funding boundary."""
+    symbol, start, blob = position
     p = json.loads(blob)
     fill, qty, stop, target = (number(p[k]) for k in ("fill", "qty", "stop", "target"))
     first = start // STEP * STEP
@@ -269,18 +300,19 @@ def _outcome(position, cutoff, market):
     return None
 
 
-def _advance(db, branch, cutoff, market):
+def _advance(db, branch, cutoff, market, *, legacy=False):
     row = db.execute(
         "SELECT plan_id,symbol,entry_ms,plan FROM positions WHERE branch=? AND exit_ms IS NULL", (branch,)
     ).fetchone()
     if not row:
         return
-    outcome = _outcome(row[1:], cutoff, market)
+    outcome = (_legacy_outcome if legacy else _outcome)(row[1:], cutoff, market)
     if outcome:
         end, label, net, details = outcome
         with db:
             db.execute(
-                "UPDATE positions SET exit_ms=?,outcome=?,net=?,settlement=? WHERE branch=? AND plan_id=?",
+                "UPDATE positions SET exit_ms=?,outcome=?,net=?,settlement=? "
+                "WHERE branch=? AND plan_id=? AND exit_ms IS NULL",
                 (end, label, net, json.dumps(details), branch, row[0]),
             )
 
@@ -316,6 +348,13 @@ def _portfolio_key(version, name):
     return name if version == "2.12.0" else f"{version}/{name}"
 
 
+def _selection_key(record):
+    plan_id, sample_id, at, payload = record
+    signal = payload["signal"]
+    legacy_id = payload.get("selection_id") or signal.get("signal_id") or plan_id
+    return portfolio_order_key(signal, at, legacy_id), sample_id
+
+
 def _process(db, now_ms, market):
     incomplete = {}
     for version, name in product(sorted(SUPPORTED_STRATEGY_VERSIONS), BRANCHES):
@@ -325,13 +364,14 @@ def _process(db, now_ms, market):
                 "SELECT s.plan_id,s.id,s.at_ms,s.payload FROM samples s WHERE s.at_ms<=? AND "
                 "json_extract(s.payload,'$.signal.strategy_version')=? AND "
                 "NOT EXISTS(SELECT 1 FROM decisions d WHERE d.branch=? AND d.sample=s.id) "
-                "ORDER BY s.at_ms,s.id",
+                "ORDER BY s.at_ms",
                 (now_ms, version, branch),
             ).fetchall()
-            for plan_id, key, at, payload in records:
+            samples = [(plan, key, at, json.loads(raw)) for plan, key, at, raw in records]
+            for plan_id, key, at, payload in sorted(samples, key=_selection_key):
                 _advance(db, branch, at, market)
                 with db:
-                    reason = _decide(db, name, plan_id, at, json.loads(payload))
+                    reason = _decide(db, name, plan_id, at, payload)
                     db.execute("INSERT INTO decisions VALUES(?,?,?)", (branch, key, reason))
             _advance(db, branch, now_ms, market)
         except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError, TypeError, IndexError) as exc:
@@ -367,7 +407,8 @@ def _summary(db, started, now, incomplete):
             data_gap=incomplete.get(branch),
         )
     return dict(
-        study="prospective-leverage-v1",
+        study=STUDY,
+        accounting_version=ACCOUNTING_VERSION,
         strategy_version=version,
         started_utc=started.isoformat(),
         as_of=now.isoformat(),
@@ -385,8 +426,9 @@ def _summary(db, started, now, incomplete):
             "max_margin_usdt": 100,
             "max_notional_usdt": 2000,
             "max_daily_loss_usdt": 20,
-            "fee_bps_per_side": 5,
-            "exit_slippage_bps": 15,
+            "fee_bps_per_side": FEE_RATE*10000,
+            "exit_slippage_bps": EXIT_SLIPPAGE*10000,
+            "order": "formal portfolio_order_key, using rank frozen at publication for ranked strategies",
             "margin_reference": "CROSSED",
             "spread_limit_bps": 20,
             "target_r": 1,
@@ -399,6 +441,26 @@ def _summary(db, started, now, incomplete):
             "exchange lot upper/lower bounds and actual liquidation are not measured",
         },
     )
+
+
+def _finish_legacy(directory, now_ms, market):
+    """No old samples are reallocated. Existing test ledgers keep all historical fills."""
+    path = directory / LEGACY_DATABASE
+    report = {"included_in_current_study": False, "pending": 0, "data_gaps": {}}
+    if not path.is_file():
+        return report
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=4)) as db:
+            open_slots = db.execute("SELECT branch FROM positions WHERE exit_ms IS NULL").fetchall()
+            for branch, in open_slots:
+                try:
+                    _advance(db, branch, now_ms, market, legacy=True)
+                except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError, TypeError, IndexError) as exc:
+                    report["data_gaps"][branch] = type(exc).__name__
+            report["pending"] = db.execute("SELECT count(*) FROM positions WHERE exit_ms IS NULL").fetchone()[0]
+    except sqlite3.Error as exc:
+        report.update(pending=None, ledger_error=type(exc).__name__)
+    return report
 
 
 def refresh_leverage_study(directory, *, capture_only=False, now=None, market=None):
@@ -434,19 +496,21 @@ def refresh_leverage_study(directory, *, capture_only=False, now=None, market=No
             )
         if capture_only:
             return {
-                "study": "prospective-leverage-v1",
+                "study": STUDY,
                 "source_status": state,
                 "snapshot_ready": count,
                 "can_authorize_execution": False,
             }
         try:
             with exclusive_lock(directory / ".leverage_study.lock"):
-                gaps = _process(db, now_ms, market or _Public(directory, now_ms))
+                prices = market or _Public(directory, now_ms)
+                gaps = _process(db, now_ms, prices)
                 report = _summary(db, started, now, gaps)
+                report["legacy_settlement"] = _finish_legacy(directory, now_ms, prices)
                 atomic_write_json(directory / REPORT, report)
                 return report
         except PipelineBusyError:
-            return {"study": "prospective-leverage-v1", "status": "busy", "can_authorize_execution": False}
+            return {"study": STUDY, "status": "busy", "can_authorize_execution": False}
 
 
 if __name__ == "__main__":

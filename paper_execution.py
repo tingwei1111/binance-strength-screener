@@ -112,6 +112,18 @@ def _bars(payload: Any, start: int, end: int, now_ms: int) -> list[dict]:
     return [indexed[opened] for opened in expected]
 
 
+def _closed_history(client: Any, symbol: str, start: int, end: int, now_ms: int) -> list[dict]:
+    """Fetch complete, disjoint pages. A gap leaves the saved watermark unchanged."""
+    bars = []
+    while start <= end:
+        count = min(MAX_BARS, (end - start) // MINUTE_MS + 1)
+        page_end = start + (count - 1) * MINUTE_MS
+        raw = client.klines(symbol, interval="1m", start_time=start, limit=count)
+        bars.extend(_bars(raw, start, page_end, now_ms))
+        start = page_end + MINUTE_MS
+    return bars
+
+
 def open_paper(ledger: ExecutionLedger, signal: dict, plan: dict,
                now: datetime) -> dict:
     """Persist a paper position after the caller claims and validates a signal.
@@ -204,6 +216,9 @@ def _close(ledger: ExecutionLedger, row: dict, exit_price: Decimal,
         "exit_bar_open_time": bar["open_time"] if bar else None,
         "exit_bar_close_time": bar["close_time"] if bar else None,
     }
+    if reason == "TIME_LIMIT":
+        # A late service restart cannot reconstruct the historical executable bid.
+        fields["time_limit_delay_ms"] = _ms(now) - _ms(_parse(row["hold_until"]))
     client_id = _client_id(row["signal_id"], "exit")
     fields["exit_client_id"] = client_id
     ledger.record_order("paper", row["signal_id"], client_id, "PAPER_EXIT",
@@ -282,11 +297,16 @@ def reconcile_paper(ledger: ExecutionLedger, client: Any, now: datetime,
                 raise ValueError("POSITION_WATERMARK_INVALID")
             if start > now_ms // MINUTE_MS * MINUTE_MS:
                 raise ValueError("POSITION_WATERMARK_IN_FUTURE")
-            end = now_ms // MINUTE_MS * MINUTE_MS - MINUTE_MS
-            if max(0, (end - start) // MINUTE_MS + 1) > MAX_BARS:
-                raise ValueError("KLINES_WINDOW_CAP")
-            raw = client.klines(symbol, interval="1m", start_time=start, limit=MAX_BARS)
-            bars = _bars(raw, start, end, now_ms)
+            hold_until = _parse(row["hold_until"])
+            deadline_ms = _ms(hold_until)
+            if not 0 < deadline_ms - opened_ms <= 24 * 60 * MINUTE_MS:
+                raise ValueError("POSITION_HOLD_LIMIT_INVALID")
+            if not opened_ms // MINUTE_MS <= start // MINUTE_MS <= deadline_ms // MINUTE_MS:
+                raise ValueError("POSITION_WATERMARK_INVALID")
+            # The 24h position limit bounds work to two pages even after a long
+            # outage. Never attribute a post-deadline candle to the strategy.
+            end = min(now_ms, deadline_ms) // MINUTE_MS * MINUTE_MS - MINUTE_MS
+            bars = _closed_history(client, symbol, start, end, now_ms)
             quote = client.ticker(symbol)
             # The quote is acquired after the caller's as-of instant. Account
             # for request latency instead of accepting genuinely future quotes
@@ -336,7 +356,7 @@ def reconcile_paper(ledger: ExecutionLedger, client: Any, now: datetime,
                     break
             if finished:
                 continue
-            if _parse(row["hold_until"]) <= observed_now:
+            if hold_until <= observed_now:
                 if row.get("partial_bar_unobserved") and not partial_checked:
                     results.append(_unknown(ledger, row, observed_now, "PARTIAL_ENTRY_BAR_UNOBSERVED"))
                 else:

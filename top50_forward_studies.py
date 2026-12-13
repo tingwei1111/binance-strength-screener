@@ -1,4 +1,4 @@
-"""Run the three forward research studies without holding a publication or execution lock."""
+"""Run forward research studies without holding a publication or execution lock."""
 from __future__ import annotations
 
 import argparse
@@ -73,6 +73,8 @@ def run_studies(directory, *, origin='manual'):
     from top50_paired_exits import refresh_paired_exits
     from top50_strategy_diagnostics import refresh_strategy_diagnostics
     from top50_weak_study import refresh_weak_study
+    from top50_quality_shadow import refresh_quality_shadow
+    from top50_walk_forward import refresh_validation
 
     directory = Path(directory)
     with exclusive_lock(directory / '.top50_forward_studies.lock'):
@@ -95,13 +97,16 @@ def run_studies(directory, *, origin='manual'):
             # Even a failed or empty source must not prevent settlement of existing paper entries.
             exits = _run_stage('paired-exits', refresh_paired_exits, directory, reports)
             leverage = leverage_job.result()
+        quality = _run_stage('quality-shadow', refresh_quality_shadow, directory)
+        validation = _run_stage('walk-forward', refresh_validation, directory)
         if (diagnostics.get('status') == 'complete' and top.get('execution_id')
                 and diagnostics['execution_id'] != top['execution_id']):
             diagnostics = {'status': 'publication_changed'}
         summary = dict(origin=origin, started_utc=started.isoformat(),
                        updated_utc=datetime.now(timezone.utc).isoformat(), can_authorize_execution=False,
                        top50=_direction_summary(top), weak25=_direction_summary(weak),
-                       leverage=leverage, exits=exits, diagnostics=diagnostics)
+                       leverage=leverage, exits=exits, diagnostics=diagnostics,
+                       quality_shadow=quality, walk_forward=validation)
         atomic_write_json(directory / 'top50_forward_studies.json', summary)
         atomic_write_text(directory / 'top50_forward_studies.md', render_summary(summary))
         return summary
@@ -154,7 +159,7 @@ def render_summary(summary):
     lines += ['', '## 最近七天的 1R／2R 配對追蹤', '']
     if exits.get('by_cohort'):
         lines += ['同一確認以首次觀測到的可用報價模擬進場，兩個出場目標共用成交估價、數量和停損。'
-                  '平均淨 R 只計兩側均已結算的配對。', '',
+                  '平均淨 R 只計同一筆進場滿 24 小時且兩側均確認結算的配對。', '',
                   '| 訊號來自 | 有報價的模擬進場 | 兩側完成 | 1R 出場平均淨 R | 2R 出場平均淨 R |',
                   '|---|---:|---:|---:|---:|']
         for key, title in [('top50_only', '僅強勢榜'), ('weak25_only', '僅弱勢榜'), ('both', '兩榜重疊')]:
@@ -173,6 +178,11 @@ def render_summary(summary):
             lines.append('目前尚無可追蹤「先到 1R 後」走勢的交易。')
     else:
         lines.append(f"本輪配對研究狀態 {exits.get('status', 'unavailable')}。")
+    for key, label, path in [('walk_forward', 'V2.18 滾動樣本外驗證', 'top50_walk_forward.md'),
+                             ('quality_shadow', 'V2.19 訊號品質影子研究', 'top50_quality_shadow.md')]:
+        if key in summary:
+            state = summary[key].get('status', 'unavailable')
+            lines += ['', f"[{label}]({path}) · {state}" if state != 'error' else f'{label}本輪更新失敗。']
     diagnostics = summary.get('diagnostics', {})
     if diagnostics.get('status') == 'complete':
         lines += ['', '[本輪 OI、篩選與倉位診斷](top50_strategy_diagnostics.md)']

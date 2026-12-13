@@ -28,6 +28,7 @@ ACTIVE = ('CLAIMED', 'ENTRY_UNKNOWN', 'OPEN', 'PROTECTION_FAILED', 'CLOSE_UNKNOW
 TESTNET_CONFIRM_SECONDS = 1.5
 TESTNET_RECHECK_DELAYS = (0.12, 0.25)
 ALGO_TERMINAL = ('CANCELED', 'FINISHED', 'REJECTED', 'EXPIRED')
+ENTRY_TERMINAL = ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'EXPIRED_IN_MATCH')
 
 
 def utcnow():
@@ -151,6 +152,8 @@ class ExecutionService:
         self.halt_path = self.directory / 'halt.json'
         self._metadata = None
         self._metadata_at = None
+        self.api_error_since = None
+        self._account_checked = False
 
     @property
     def mode(self):
@@ -170,6 +173,18 @@ class ExecutionService:
             raise GuardError('LEVERAGE_NOT_CONFIRMED')
 
     def _validate_order_response(self, sid, kind, response):
+        if self.mode == 'testnet' and (kind == 'entry' or kind == 'x' or kind.startswith('x-')):
+            order = self._order(sid, kind)
+            if not order or not isinstance(response, dict):
+                raise GuardError('ORDER_RECEIPT_INVALID')
+            previous = (order.get('response') or {}).get('orderId')
+            remote = str(response.get('orderId', ''))
+            if (not remote.isdecimal() or int(remote) <= 0
+                    or (previous is not None and remote != str(previous))
+                    or response.get('clientOrderId') != order['client_id']
+                    or any(response.get(k) != order['request'][k] for k in ('symbol', 'side', 'positionSide'))):
+                raise GuardError('ORDER_RECEIPT_MISMATCH')
+            return
         if self.mode != 'testnet' or kind not in ('s', 't'):
             return
         order = self._order(sid, kind)
@@ -210,6 +225,25 @@ class ExecutionService:
     def halt(self, reason, signal_id=None):
         atomic_write_json(self.halt_path, {'reason': reason, 'signal_id': signal_id,
                                          'at': stamp(self.clock()), 'new_entries_blocked': True})
+
+    def _alert(self, sid, reason):
+        if self.mode != 'testnet':
+            return
+        if not self.halt_path.exists():
+            self.halt(reason, sid)
+        if self.ledger.get(self.mode, sid).get('safety_alert') != reason:
+            self.ledger.event(self.mode, sid, 'PROTECTION_ALERT', {'reason': reason})
+            self.ledger.update(self.mode, sid, safety_alert=reason)
+
+    def _api_failed(self, exc):
+        if self.mode == 'testnet' and not isinstance(exc, GuardError):
+            self.api_error_since = self.api_error_since or stamp(self.clock())
+
+    def _check_entry_enabled(self):
+        if self.halt_path.exists():
+            raise GuardError('SERVICE_HALTED')
+        if self.mode == 'testnet' and self.api_error_since:
+            raise GuardError('EXCHANGE_API_UNAVAILABLE')
 
     def _age(self, value, limit, label):
         age = (self.clock() - instant(value)).total_seconds()
@@ -285,10 +319,9 @@ class ExecutionService:
         self._signal_fresh(signal)
         if signal.get('market_regime_state') == 'crash':
             raise GuardError('MARKET_CRASH')
-        if self.halt_path.exists():
-            raise GuardError('SERVICE_HALTED')
         if self.ledger.list(self.mode, ACTIVE):
             raise GuardError('POSITION_OR_UNCERTAINTY_LIMIT')
+        self._check_entry_enabled()
         session = self.mode == 'testnet' and c.session_started_at is not None
         if session and instant(signal['observed_at']) < instant(c.session_started_at):
             raise GuardError('SIGNAL_BEFORE_TESTNET_SESSION')
@@ -402,6 +435,9 @@ class ExecutionService:
         self.ledger.update(self.mode, sid, plan=plan)
         if self.mode == 'paper':
             from paper_execution import open_paper
+            if self.halt_path.exists():
+                self.ledger.update(self.mode, sid, status='REJECTED', reason='SERVICE_HALTED')
+                return 'REJECTED'
             open_paper(self.ledger, signal, plan, self.clock())
             return 'OPEN'
         try:
@@ -413,6 +449,7 @@ class ExecutionService:
             leverage = self.client.set_leverage(signal['symbol'], self.config.leverage)
             self._confirm_settings(signal['symbol'], leverage)
             reference_ask = self._submission_gate(signal, plan)
+            self._check_entry_enabled()
             request = dict(symbol=signal['symbol'], side='BUY', positionSide='BOTH',
                            type='LIMIT', timeInForce='IOC', quantity=plan['quantity'],
                            price=plan['limit_price'], newClientOrderId=self._client_id(sid, 'e'),
@@ -422,11 +459,32 @@ class ExecutionService:
                          if self.mode == 'testnet' and self.config.session_started_at is not None else {})
             self.ledger.update(self.mode, sid, status='ENTRY_UNKNOWN',
                                entry_intent_at=stamp(self.clock()), **reference)
-            response = self.client.new_order(**request)
-            self._order_response(sid, 'entry', response)
+            # A halt can arrive while writing the durable intent. Never abort an
+            # exit, cancellation or protective order on account of this gate.
+            try:
+                self._signal_fresh(signal)
+                self._check_entry_enabled()
+            except GuardError as guard:
+                self.ledger.record_order(self.mode, sid, request['newClientOrderId'], 'entry',
+                                         request, status='NOT_SENT')
+                self.ledger.update(self.mode, sid, status='REJECTED', reason=self.error_code(guard))
+                return 'REJECTED'
+            try:
+                response = self.client.new_order(**request)
+                self._order_response(sid, 'entry', response)
+            except Exception as exc:
+                if self.mode != 'testnet':
+                    raise
+                self._api_failed(exc)
+                # Never repeat a write after a timeout, malformed ACK or crash.
+                # A fill might already exist, so reconcile the original ID now.
+                self.ledger.event(self.mode, sid, 'ENTRY_RECEIPT_QUERY', {'reason': self.error_code(exc)})
+                response = self.client.query_order(signal['symbol'], request['newClientOrderId'])
+                self._order_response(sid, 'entry', response)
             self._settle_entry(sid, response)
         except Exception as exc:
             # No network write is retried here. Prepared orders survive restart.
+            self._api_failed(exc)
             current = self.ledger.get(self.mode, sid)
             if current['status'] == 'CLAIMED':
                 fields = {'reason': self.error_code(exc)}
@@ -434,6 +492,8 @@ class ExecutionService:
                     fields['execution_compatibility'] = exc.diagnostics
                 self.ledger.update(self.mode, sid, status='REJECTED', **fields)
             else:
+                if current['status'] == 'ENTRY_UNKNOWN' and not current.get('stop_confirmed'):
+                    self._alert(sid, 'ENTRY_RECEIPT_PENDING')
                 self.ledger.event(self.mode, sid, 'EXECUTION_EXCEPTION', {'reason': self.error_code(exc)})
         return self.ledger.get(self.mode, sid)['status']
 
@@ -450,11 +510,145 @@ class ExecutionService:
     def _order_response(self, sid, kind, response):
         self._validate_order_response(sid, kind, response)
         order = self._order(sid, kind)
+        if self.mode == 'testnet' and kind == 'entry' and order.get('response'):
+            previous = order['response']
+            self._validate_order_response(sid, kind, previous)
+            # Two receipts for the same terminal order describe the same
+            # fill. A sparse poll cannot erase earlier durable evidence.
+            if (previous.get('status') in ENTRY_TERMINAL
+                    and response.get('status') == previous['status']):
+                response = dict(response)
+                for key in ('executedQty', 'avgPrice', 'cumQuote', 'origQty'):
+                    if response.get(key) in (None, '') and previous.get(key) not in (None, ''):
+                        response[key] = previous[key]
         self.ledger.record_order(self.mode, sid, order['client_id'], kind, order['request'],
                                  response=response, status=response.get('status', response.get('algoStatus', 'UNKNOWN')))
+        return response
+
+    def _demo_entry_fills(self, row, order_id):
+        """Use complete, unique BUY fills belonging to the persisted order only."""
+        symbol = row['signal']['symbol']
+        start = int(instant(row['entry_intent_at']).timestamp() * 1000) - 1000
+        records = self.client.user_trades(symbol, start_time=start, limit=1000)
+        if not isinstance(records, list) or len(records) >= 1000:
+            raise GuardError('INCOMPLETE_ENTRY_HISTORY')
+        seen, quantity, quote = set(), Decimal(0), Decimal(0)
+        for fill in records:
+            if str(fill.get('orderId')) != str(order_id):
+                continue
+            ident = str(fill.get('id'))
+            qty, price = number(fill.get('qty')), number(fill.get('price'))
+            if (not ident.isdecimal() or ident in seen or fill.get('symbol') != symbol
+                    or fill.get('side') != 'BUY' or int(fill.get('time', 0)) < start
+                    or qty <= 0 or price <= 0):
+                raise GuardError('INVALID_ENTRY_TRADES')
+            seen.add(ident)
+            quantity += qty
+            quote += qty * price
+        return quantity, quote / quantity if quantity else Decimal(0)
+
+    def _resolve_entry(self, sid, response):
+        row = self.ledger.get(self.mode, sid)
+        order = self._order(sid, 'entry')
+        planned = number(row['plan']['quantity'])
+        symbol = row['signal']['symbol']
+        response = order.get('response') or response
+        for attempt in range(2):
+            status = response.get('status')
+            try:
+                qty = number(response.get('executedQty'))
+            except ValueError:
+                qty = None
+            if qty is not None and (qty < 0 or qty > planned or qty < number(row.get('quantity', 0))):
+                self._alert(sid, 'ENTRY_RECEIPT_PENDING')
+                raise GuardError('INVALID_ENTRY_FILL')
+            if qty == 0 and status in ('NEW', 'CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'):
+                if status == 'NEW' or not number(self._position(symbol)['positionAmt']):
+                    return response
+            if qty:
+                try:
+                    price = number(response.get('avgPrice') or 0)
+                    if price <= 0:
+                        price = number(response.get('cumQuote') or 0) / qty
+                except ValueError:
+                    price = Decimal(0)
+                if 0 < price <= number(row['plan']['limit_price']) and (status != 'FILLED' or qty == planned):
+                    return dict(response, avgPrice=decimal_text(price))
+            if attempt == 0:
+                try:
+                    queried = self.client.query_order(symbol, order['client_id'])
+                    response = self._order_response(sid, 'entry', queried)
+                except Exception as exc:
+                    self._api_failed(exc)
+                    break
+        # An order can be valid even when both the initial RESULT and its query
+        # omit fill details. Never substitute the limit price for an actual fill.
+        try:
+            total, vwap = self._demo_entry_fills(row, response['orderId'])
+        except Exception as exc:
+            self._api_failed(exc)
+            total, vwap = Decimal(0), Decimal(0)
+        expected = planned if status == 'FILLED' else qty
+        if (total > 0 and total == expected and total <= planned
+                and vwap <= number(row['plan']['limit_price'])):
+            return dict(response, executedQty=decimal_text(total), avgPrice=decimal_text(vwap))
+        # Unresolved price: secure the known filled quantity now. Do not create
+        # a guessed target, certify a zero fill or wait for the next 4h scan.
+        known = max(qty or Decimal(0), total, number(row.get('quantity', 0)))
+        # A lagging trade feed is a lower bound. A validated FILLED receipt
+        # with the original size proves the fill size, never its mean price.
+        if status == 'FILLED' and not qty and known <= planned:
+            try:
+                if number(response.get('origQty')) == planned:
+                    known = planned
+            except ValueError:
+                pass
+        if not known:
+            # An expired IOC may still have filled partially. Only attribute
+            # the observed quantity if the original order corroborates it.
+            try:
+                amount = number(self._position(symbol)['positionAmt'])
+                average = number(response.get('avgPrice') or 0)
+                quote = number(response.get('cumQuote') or 0)
+                if (0 < amount <= planned and average > 0 and quote > 0 and
+                        abs(average * amount - quote) <= max(Decimal('1e-8'), quote * Decimal('1e-7'))):
+                    known = amount
+                elif status == 'FILLED' and amount == planned:
+                    known = planned
+            except Exception as exc:
+                self._api_failed(exc)
+        self.ledger.update(self.mode, sid, status='ENTRY_UNKNOWN', reason='ENTRY_RECEIPT_PENDING',
+                           entry_cancel_pending=status not in ENTRY_TERMINAL, protection_confirmed=False)
+        self._alert(sid, 'ENTRY_RECEIPT_PENDING')
+        if known and 0 < known <= planned:
+            origin = instant(row['entry_intent_at'])
+            self.ledger.update(self.mode, sid, quantity=decimal_text(known),
+                               stop_price=row['plan']['stop_price'], opened_at=stamp(origin),
+                               hold_until=stamp(origin+timedelta(hours=24)), entry_price_pending=True)
+            self._protect(sid)
+            updated = self.ledger.get(self.mode, sid)
+            if (updated['status'] == 'ENTRY_UNKNOWN' and not updated.get('entry_cancel_pending')
+                    and self.clock() >= instant(updated['hold_until'])):
+                self.close(sid, 'max_hold_24h')
+        if status not in ENTRY_TERMINAL:
+            self._cancel_entry(sid, row)
+        return None
+
+    def _cancel_entry(self, sid, entry):
+        order = self._order(sid, 'entry')
+        self.ledger.event(self.mode, sid, 'ENTRY_CANCEL_ATTEMPT', {})
+        canceled = self.client.cancel_order(entry['signal']['symbol'], order['client_id'])
+        self._order_response(sid, 'entry', canceled)
+        if canceled.get('status') in ('FILLED', 'CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'):
+            self._settle_entry(sid, canceled)
 
     def _settle_entry(self, sid, response):
         entry = self.ledger.get(self.mode, sid)
+        if self.mode == 'testnet':
+            response = self._resolve_entry(sid, response)
+            if response is None:
+                return
+            self.ledger.update(self.mode, sid, entry_price_pending=False)
         status = response.get('status')
         quantity = number(response.get('executedQty', '0'))
         pending = status not in ('FILLED', 'CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED')
@@ -489,6 +683,9 @@ class ExecutionService:
                                market_source=self._market_source(), paper=False, reason=None)
             if quantity > number(entry.get('quantity', '0')):
                 self.ledger.update(self.mode, sid, position_confirmed_zero=False)
+            if self.mode == 'testnet' and not pending and self.clock() >= fill_at + timedelta(hours=24):
+                self.close(sid, 'max_hold_24h')
+                return
             # Even an unexpectedly resting IOC must protect its partial fill.
             # closePosition STOP covers further fills; target waits for cancel.
             try:
@@ -503,14 +700,7 @@ class ExecutionService:
         elif not pending:
             self.ledger.update(self.mode, sid, status='NO_FILL', reason=status)
         if pending:
-            order = self._order(sid, 'entry')
-            self.ledger.event(self.mode, sid, 'ENTRY_CANCEL_ATTEMPT', {})
-            # Cancellation is idempotent by the original client ID. A timeout
-            # leaves pending=True; next tick queries and may retry cancellation.
-            canceled = self.client.cancel_order(entry['signal']['symbol'], order['client_id'])
-            self._order_response(sid, 'entry', canceled)
-            if canceled.get('status') in ('FILLED', 'CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'):
-                self._settle_entry(sid, canceled)
+            self._cancel_entry(sid, entry)
 
     def _position(self, symbol):
         positions = self.client.positions(symbol)
@@ -579,58 +769,114 @@ class ExecutionService:
                 raise GuardError('PROTECTION_CONFIRMATION_TIMEOUT')
             return result
 
+    def _owned_exit_proven(self, sid):
+        """PositionRisk can lag a fill. Do not tear down a stop on its own evidence."""
+        row = self.ledger.get(self.mode, sid)
+        if row.get('position_confirmed_zero'):
+            return True
+        expected = number(row['quantity'])
+        orders = self.ledger.orders(self.mode, sid)
+        sold = Decimal(0)
+        for order in orders:
+            if order['kind'] == 'x' or order['kind'].startswith('x-'):
+                receipt = order.get('response') or {}
+                if receipt:
+                    self._validate_order_response(sid, order['kind'], receipt)
+                    sold += number(receipt.get('executedQty', 0))
+        if sold == expected:
+            return True
+        for order in orders:
+            if order['kind'] not in ('s', 't'):
+                continue
+            receipt = self.client.query_algo_order(order['client_id'])
+            self._order_response(sid, order['kind'], receipt)
+            if receipt.get('algoStatus') == 'FINISHED' and receipt.get('actualOrderId'):
+                sold += number(receipt.get('actualQty') or 0)
+        return sold == expected
+
+    def _retain_stop(self, sid, row, reason='CLOSE_PROOF_PENDING'):
+        """Protect a verified fill while waiting for an independent position snapshot."""
+        self._alert(sid, reason)
+        self.ledger.update(self.mode, sid, position_confirmed_zero=False, protection_confirmed=False)
+        try:
+            self._ensure_leg(sid, row['signal']['symbol'], 's', 'STOP_MARKET', row['stop_price'])
+            self.ledger.update(self.mode, sid, stop_confirmed=True, protection_checked_at=stamp(self.clock()))
+        except Exception as exc:
+            self._api_failed(exc)
+            self.ledger.update(self.mode, sid, stop_confirmed=False, status='PROTECTION_FAILED')
+            self._alert(sid, 'STOP_UNCONFIRMED')
+
+    def _ensure_leg(self, sid, symbol, kind, order_type, trigger):
+        identifier = self._client_id(sid, kind)
+        existing = self._order(sid, kind)
+        if existing:
+            response = self.client.query_algo_order(identifier)
+        else:
+            request = dict(symbol=symbol, side='SELL', positionSide='BOTH',
+                           algoType='CONDITIONAL', type=order_type, triggerPrice=trigger,
+                           closePosition='true', workingType='MARK_PRICE', clientAlgoId=identifier)
+            self.ledger.record_order(self.mode, sid, identifier, kind, request)
+            if self.mode == 'testnet':
+                response = self._submit_testnet_protection(sid, kind, request)
+            else:
+                try:
+                    submitted = self.client.new_algo_order(**request)
+                    self._validate_order_response(sid, kind, submitted)
+                except Exception:
+                    # Query by the same ID even when the submit outcome is unknown.
+                    pass
+                response = self.client.query_algo_order(identifier)
+        self._order_response(sid, kind, response)
+        self._check_active_protection(response, symbol, identifier, order_type, trigger)
+
     def _protect(self, sid):
         row = self.ledger.get(self.mode, sid)
         symbol = row['signal']['symbol']
         try:
             self._refresh_owned_order_fills(sid)
-            pos = self._position(symbol)
-            qty = number(pos['positionAmt'])
+            expected = self._protection_expected_quantity(row)
+            try:
+                pos = self._position(symbol)
+                qty = number(pos['positionAmt'])
+                if self.mode == 'testnet' and qty != number(row['quantity']):
+                    pos = self._position(symbol)
+                    qty = number(pos['positionAmt'])
+            except Exception as exc:
+                if self.mode != 'testnet':
+                    raise
+                self._api_failed(exc)
+                self._retain_stop(sid, row, 'POSITION_UNCONFIRMED')
+                return
+            if self.mode == 'testnet' and 0 < qty < number(row['quantity']):
+                self._retain_stop(sid, row, 'POSITION_UNCONFIRMED')
+                return
             if qty == 0:
                 self._finish(sid)
                 return
-            expected = self._protection_expected_quantity(row)
             if qty < 0 or qty > expected or (not row.get('entry_cancel_pending') and qty != expected):
                 self._external_position_change(sid)
                 return
             self._validate_position_settings(symbol, pos)
+            stop_only = row.get('entry_cancel_pending') or row.get('entry_price_pending')
             liquidation = number(pos.get('liquidationPrice', '0'))
             mark = number(pos['markPrice'])
             stop = number(row['stop_price'])
-            if (liquidation > 0 and stop <= liquidation*Decimal('1.01')) or mark <= stop or (not row.get('entry_cancel_pending') and mark >= number(row['target_price'])):
+            if (liquidation > 0 and stop <= liquidation*Decimal('1.01')) or mark <= stop or (not stop_only and mark >= number(row['target_price'])):
                 raise GuardError('UNSAFE_STOP_OR_TARGET_ALREADY_CROSSED')
             for kind, order_type, trigger in [('s', 'STOP_MARKET', row['stop_price']),
-                                               ('t', 'TAKE_PROFIT_MARKET', row['target_price'])]:
-                if kind == 't' and row.get('entry_cancel_pending'):
+                                               ('t', 'TAKE_PROFIT_MARKET', row.get('target_price'))]:
+                if kind == 't' and stop_only:
                     continue
-                identifier = self._client_id(sid, kind)
-                existing = self._order(sid, kind)
-                if existing:
-                    response = self.client.query_algo_order(identifier)
-                else:
-                    request = dict(symbol=symbol, side='SELL', positionSide='BOTH',
-                                   algoType='CONDITIONAL', type=order_type, triggerPrice=trigger,
-                                   closePosition='true', workingType='MARK_PRICE', clientAlgoId=identifier)
-                    self.ledger.record_order(self.mode, sid, identifier, kind, request)
-                    if self.mode == 'testnet':
-                        response = self._submit_testnet_protection(sid, kind, request)
-                    else:
-                        try:
-                            submitted = self.client.new_algo_order(**request)
-                            self._validate_order_response(sid, kind, submitted)
-                        except Exception:
-                            # Query by the same ID even when the submit outcome is unknown.
-                            pass
-                        response = self.client.query_algo_order(identifier)
-                self._order_response(sid, kind, response)
-                self._check_active_protection(response, symbol, identifier, order_type, trigger)
-            self.ledger.update(self.mode, sid, protection_confirmed=not row.get('entry_cancel_pending', False),
+                self._ensure_leg(sid, symbol, kind, order_type, trigger)
+            self.ledger.update(self.mode, sid, protection_confirmed=not stop_only,
                                stop_confirmed=True,
                                protection_checked_at=stamp(self.clock()))
         except Exception as exc:
+            self._api_failed(exc)
             self.halt('PROTECTION_FAILURE:' + self.error_code(exc), sid)
             fields = {'protection_confirmed': False} if self.mode == 'testnet' else {}
             self.ledger.update(self.mode, sid, status='PROTECTION_FAILED', reason=self.error_code(exc), **fields)
+            self._alert(sid, 'STOP_UNCONFIRMED')
             self.close(sid, 'protection_failure')
 
     def _cancel_protection(self, sid):
@@ -733,6 +979,9 @@ class ExecutionService:
         symbol = row['signal']['symbol']
         if number(self._position(symbol)['positionAmt']) != 0:
             raise GuardError('CLOSE_NOT_CONFIRMED')
+        if self.mode == 'testnet' and not self._owned_exit_proven(sid):
+            self._retain_stop(sid, row)
+            return
         # Persist proof of flatness before cleanup/accounting network requests;
         # a crash here must not make later external exposure look like ours.
         self.ledger.update(self.mode, sid, status='CLOSE_UNKNOWN', position_confirmed_zero=True,
@@ -784,10 +1033,31 @@ class ExecutionService:
         if not complete:
             self.ledger.event(self.mode, sid, 'FILL_ACCOUNTING_PENDING', {})
 
+    def _check_demo_account(self):
+        """On startup and after outages, block new entries until a signed snapshot succeeds."""
+        if (self.mode != 'testnet' or not self.config.enabled or not self.config.submit_orders
+                or (self._account_checked and not self.api_error_since)
+                or self.ledger.list(self.mode, ACTIVE)):
+            return
+        try:
+            positions = self.client.positions()
+            orders = self.client.open_orders()
+            algos = self.client.open_algo_orders()
+            if not all(isinstance(seq, list) for seq in (positions, orders, algos)):
+                raise ValueError('MALFORMED_EXCHANGE_SNAPSHOT')
+            if orders or algos or any(number(p['positionAmt']) for p in positions):
+                if not self.halt_path.exists():
+                    self.halt('UNATTRIBUTED_ACCOUNT_EXPOSURE')
+            self._account_checked = True
+            self.api_error_since = None
+        except Exception as exc:
+            self._api_failed(exc)
+
     def reconcile(self):
         if self.mode == 'paper':
             from paper_execution import reconcile_paper
             return reconcile_paper(self.ledger, self.client, self.clock(), fee_bps=number(self.config.fee_bps))
+        self._check_demo_account()
         for row in self.ledger.list(self.mode, ACTIVE):
             sid = row['signal_id']
             try:
@@ -797,8 +1067,21 @@ class ExecutionService:
                     if not order:
                         self.ledger.update(self.mode, sid, status='REJECTED', reason='INTERRUPTED_BEFORE_PREPARE')
                         continue
-                    response = self.client.query_order(row['signal']['symbol'], order['client_id'])
-                    self._order_response(sid, 'entry', response)
+                    if order['status'] == 'NOT_SENT':
+                        self.ledger.update(self.mode, sid, status='REJECTED', reason='INTERRUPTED_BEFORE_SEND')
+                        continue
+                    try:
+                        response = self.client.query_order(row['signal']['symbol'], order['client_id'])
+                        self._order_response(sid, 'entry', response)
+                    except Exception as exc:
+                        cached = order.get('response') or {}
+                        if self.mode != 'testnet' or cached.get('status') not in ENTRY_TERMINAL:
+                            raise
+                        # Recovery may start between persisting a receipt and
+                        # protecting its fill. Never require a second fill ACK.
+                        self._api_failed(exc)
+                        self._validate_order_response(sid, 'entry', cached)
+                        response = cached
                     self._settle_entry(sid, response)
                 elif row['status'] in ('PROTECTION_FAILED', 'CLOSE_UNKNOWN'):
                     self.close(sid, row.get('exit_reason', 'protection_failure'))
@@ -814,6 +1097,11 @@ class ExecutionService:
                     else:
                         self._protect(sid)
             except Exception as exc:
+                self._api_failed(exc)
+                if self.mode == 'testnet' and row['status'] == 'OPEN' and not row.get('position_confirmed_zero'):
+                    self._retain_stop(sid, row, 'POSITION_UNCONFIRMED')
+                if row['status'] in ('ENTRY_UNKNOWN', 'OPEN', 'PROTECTION_FAILED') and not row.get('stop_confirmed'):
+                    self._alert(sid, 'POSITION_UNCONFIRMED')
                 self.ledger.event(self.mode, sid, 'RECONCILE_PENDING', {'reason': self.error_code(exc)})
         return []
 
@@ -827,6 +1115,14 @@ class ExecutionService:
                   'credentials_configured': bool(getattr(self.client, 'credentials_configured', False)),
                   'input_status': inputs, 'decisions': decisions or [], 'ledger': self.ledger.export(self.mode)}
         if self.mode == 'testnet':
+            halt_at = None
+            if report['halted']:
+                try:
+                    halt_at = stamp(instant(json.loads(self.halt_path.read_bytes())['at']))
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass  # An unreadable halt still blocks new orders.
+            report.update(api_error_since=self.api_error_since, halt_at=halt_at,
+                          safety_version='2.17.0')
             report['new_protection_lookup'] = {'max_same_id_gets': 1 + len(TESTNET_RECHECK_DELAYS),
                                                'budget_seconds': TESTNET_CONFIRM_SECONDS}
         if self.mode == 'testnet' and self.config.session_started_at is not None:
@@ -856,6 +1152,7 @@ class ExecutionService:
             try:
                 result = self.process(signal)
             except Exception as exc:
+                self._api_failed(exc)
                 result = self.error_code(exc)
                 diagnostics = getattr(exc, 'diagnostics', None)
             decision = {'signal_id': signal['signal_id'], 'symbol': signal['symbol'], 'result': result}
@@ -939,7 +1236,14 @@ def main():
             try:
                 if service.mode == 'testnet' and client.credentials_configured and (
                         last_time_sync is None or time.monotonic()-last_time_sync > 600):
-                    client.sync_time()
+                    try:
+                        client.sync_time()
+                    except Exception as exc:
+                        service._api_failed(exc)
+                        # Time sync is a prerequisite for new entries only.
+                        service.reconcile()
+                        service._api_failed(exc)
+                        raise
                     last_time_sync = time.monotonic()
                 report = service.tick(args.feed)
                 print(json.dumps({'at': report['as_of'], 'state': report['state'], 'mode': service.mode,

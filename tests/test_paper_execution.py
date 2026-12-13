@@ -270,12 +270,63 @@ class PaperExecutionTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "UNKNOWN")
         self.assertNotIn("closed_at", rows[0])
 
-    def test_more_than_one_thousand_unchecked_bars_is_unknown(self):
+    def test_recover_late_second_page_target_without_resubmitting(self):
+        self.open()
+        bars = [candle(self.start + timedelta(minutes=i)) for i in range(1000)]
+        bars.append(candle(self.start + timedelta(minutes=1000), high="111"))
+        now = self.start + timedelta(minutes=1001)
+        self.ledger = ExecutionLedger(self.path)
+        rows, client = self.reconcile(bars, now=now)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["exit_reason"], "TARGET")
+        self.assertEqual(rows[0]["exit_bar_open_time"], bars[-1][0])
+        self.assertEqual([(c[3], c[4]) for c in client.calls if c[0] == "klines"],
+                         [(bars[0][0], 1000), (bars[1000][0], 1)])
+        self.assertEqual(self.reconcile(bars, now=now)[0], [])
+        self.assertEqual(len(self.ledger.orders("paper", self.signal["signal_id"])), 2)
+
+    def test_recovery_gap_on_page_two_keeps_original_watermark_and_can_retry(self):
+        self.open()
+        bars = [candle(self.start + timedelta(minutes=i)) for i in range(1200)]
+        now = self.start + timedelta(minutes=1200)
+        rows, _ = self.reconcile(bars[:1000] + bars[1001:], now=now)
+        self.assertEqual(rows[0]["status"], "UNKNOWN")
+        self.assertEqual(rows[0]["reconciliation_error"], "KLINES_GAP_OR_MISSING")
+        self.assertEqual(rows[0]["next_bar_open_ms"], milliseconds(self.start))
+        self.assertIsNone(rows[0]["net_pnl_usdt"])
+        self.ledger = ExecutionLedger(self.path)
+        rows, _ = self.reconcile(bars, now=now)
+        self.assertEqual(rows[0]["status"], "OPEN")
+        self.assertEqual(rows[0]["next_bar_open_ms"], milliseconds(now))
+
+    def test_26_hour_gap_uses_only_in_period_barriers_and_fresh_recovery_quote(self):
+        self.open()
+        bars = [candle(self.start + timedelta(minutes=i)) for i in range(1440)]
+        bars.append(candle(self.start + timedelta(hours=24), high="111"))
+        now = self.start + timedelta(hours=26)
+        rows, client = self.reconcile(bars, now=now, bid="99")
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["exit_reason"], "TIME_LIMIT")
+        self.assertEqual(rows[0]["exit_price"], "99")
+        self.assertEqual(rows[0]["closed_at"], "2026-10-28T02:00:00Z")
+        self.assertEqual(rows[0]["time_limit_delay_ms"], 7200000)
+        self.assertEqual([call[4] for call in client.calls if call[0] == "klines"], [1000, 440])
+
+    def test_long_window_must_not_skip_empty_page(self):
         self.open()
         rows, client = self.reconcile([], now=self.start + timedelta(minutes=1001))
         self.assertEqual(rows[0]["status"], "UNKNOWN")
-        self.assertEqual(rows[0]["reconciliation_error"], "KLINES_WINDOW_CAP")
-        self.assertEqual(client.calls, [])
+        self.assertEqual(rows[0]["reconciliation_error"], "KLINES_GAP_OR_MISSING")
+        self.assertEqual(len(client.calls), 1)
+
+    def test_long_window_stale_quote_still_blocks_valuation(self):
+        self.open()
+        bars = [candle(self.start + timedelta(minutes=i)) for i in range(1440)]
+        now = self.start + timedelta(days=5)
+        rows, _ = self.reconcile(bars, now=now, age_ms=11000)
+        self.assertEqual(rows[0]["status"], "UNKNOWN")
+        self.assertEqual(rows[0]["reconciliation_error"], "QUOTE_STALE_OR_FUTURE")
+        self.assertIsNone(rows[0]["net_pnl_usdt"])
 
     def test_successful_checks_advance_watermark_and_do_not_replay_old_bars(self):
         self.open()

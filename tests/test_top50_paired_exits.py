@@ -22,7 +22,7 @@ class PairedExitTests(unittest.TestCase):
         self.reports = {}
         self.age = 100
         self.depth = 10
-        self.fail = False
+        self.feed_failed = False
         self.directory.joinpath('binance_universe.json').write_text(json.dumps({
             'metadata':{'execution_id':'test'},'symbols':[dict(symbol='TESTUSDT', futures_tick_size='0.01',
             futures_step_size='0.001',futures_min_notional_usdt=5,futures_status='TRADING')]}))
@@ -42,7 +42,7 @@ class PairedExitTests(unittest.TestCase):
 
     def feed(self, name, **p):
         self.calls.append(name)
-        if self.fail:
+        if self.feed_failed:
             raise RuntimeError('no coverage')
         if name=='ticker/bookTicker':
             return [dict(symbol='TESTUSDT',bidPrice='99.99',askPrice='100',bidQty=self.depth,
@@ -83,6 +83,12 @@ class PairedExitTests(unittest.TestCase):
         self.clock += 5*3_600_000
         result = self.run_study()
         self.assertEqual([r['reason'] for r in self.rows('exits')],['take_profit','stop'])
+        self.assertEqual(result['by_cohort']['top50']['paired_complete'],0)
+        self.assertIsNone(result['by_cohort']['top50']['mean_net_r_1r'])
+        self.assertEqual(result['all_events']['two_r_branch_after_one_r_hit'],{})
+        self.assertEqual(result['all_events']['pending_24h'],1)
+        self.clock = self.rows('events')[0]['entry_ms'] + DAY
+        result = self.run_study()
         self.assertEqual(result['by_cohort']['top50']['paired_complete'],1)
         self.assertEqual(result['by_cohort']['top50']['two_r_branch_after_one_r_hit'],{'stop':1})
         self.assertGreater(result['by_cohort']['both']['last_7d']['mean_net_r_1r'],0)
@@ -108,6 +114,9 @@ class PairedExitTests(unittest.TestCase):
         first=self.rows('exits')[0]
         self.assertAlmostEqual(first['net_usdt'],qty*(99.99-97.98-(99.99+97.98)*.0005-97.98*.0015+.1))
         self.assertEqual(result['by_cohort']['weak25_only']['last_7d']['quoted_entries'],1)
+        self.assertEqual(result['all_events']['two_r_branch_after_one_r_hit'],{})
+        self.clock = event['entry_ms'] + DAY
+        result=self.run_study()
         self.assertEqual(result['by_cohort']['weak25_only']['two_r_branch_after_one_r_hit'],{'take_profit':1})
 
     def test_unknown_partial_entry_bar_excluded_2r_sibling_continues(self):
@@ -158,9 +167,9 @@ class PairedExitTests(unittest.TestCase):
         self.run_study()
         self.reports.clear()
         self.clock+=2*BAR
-        self.fail=True
+        self.feed_failed=True
         self.assertEqual(self.run_study()['all_events']['pending_market_data'],1)
-        self.fail=False
+        self.feed_failed=False
         self.special_bars={1:(100,105,97,101)}
         self.assertEqual(self.run_study()['all_events']['status_counts'],{'ambiguous':1})
         self.assertTrue(all(v['net_usdt'] is None for v in self.rows('exits')))

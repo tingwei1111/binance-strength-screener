@@ -1,7 +1,8 @@
-"""Extract attributable fill notifications from one committed Demo service snapshot."""
+"""Extract fill and safety notifications from one committed Demo service snapshot."""
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
+import re
 
 from pipeline_utils import canonical_sha256
 from testnet_session_pnl import build_session_pnl
@@ -19,6 +20,66 @@ def _exchange_time(value):
     if type(value) is int and value > 0:
         return datetime.fromtimestamp(value / 1000, timezone.utc)
     return None
+
+
+def _safety_time(raw, fallback):
+    try:
+        return _utc(raw).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def build_safety_events(status):
+    """Return minimal, replayable alerts even when receipt accounting is incomplete."""
+    if status.get('mode') != 'testnet' or (status.get('config') or {}).get('mode') != 'testnet':
+        return []
+    ledger = status.get('ledger') or {}
+    if ledger.get('mode') not in (None, 'testnet'):
+        return []
+    as_of = _utc(status['as_of']).isoformat()
+    rows = {row['signal_id']: row for row in ledger.get('entries', [])
+            if row.get('mode') == 'testnet' and row.get('signal_id')}
+    events = {}
+
+    def add(code, at, sid=None):
+        # An unresolved condition may be recorded every tick. Anchor this alert
+        # to the trade or service incident, never to the changing heartbeat.
+        key = canonical_sha256(['testnet', 'safety-v1', code, sid or at])
+        symbol = (rows.get(sid, {}).get('signal') or {}).get('symbol')
+        if not isinstance(symbol, str) or not re.fullmatch(r'[A-Z0-9]{1,24}USDT', symbol):
+            symbol = None
+        events.setdefault(key, dict(kind='safety', event_id=key, code=code,
+                                    symbol=symbol, occurred_at=at))
+
+    # Replay durable alerts even if emergency flattening completed before
+    # this worker's first poll. A successful lookup retry alone is not an alert.
+    for event in ledger.get('events', []):
+        if event.get('mode') != 'testnet' or event.get('event_type') != 'PROTECTION_ALERT':
+            continue
+        code = (event.get('details') or {}).get('reason')
+        if code not in ('STOP_UNCONFIRMED', 'POSITION_UNCONFIRMED',
+                        'ENTRY_RECEIPT_PENDING', 'CLOSE_PROOF_PENDING'):
+            code = 'PROTECTION_ALERT'
+        add(code, _safety_time(event.get('created_at'), as_of), event.get('signal_id'))
+    for sid, row in rows.items():
+        if row.get('position_confirmed_zero') is True:
+            continue
+        if row.get('status') not in ('OPEN', 'ENTRY_UNKNOWN', 'PROTECTION_FAILED', 'CLOSE_UNKNOWN', 'HALTED'):
+            continue
+        confirmed = row.get('stop_confirmed', row.get('protection_confirmed'))
+        if confirmed is True:
+            continue
+        quantity = _number(row.get('quantity')) or 0
+        if row.get('status') not in ('OPEN', 'PROTECTION_FAILED') and quantity <= 0:
+            continue
+        add('STOP_UNCONFIRMED', _safety_time(row.get('updated_at'), as_of), sid)
+    since = _safety_time(status.get('api_error_since'), None)
+    if since:
+        add('API_UNAVAILABLE', since)
+    halted = _safety_time(status.get('halt_at'), None)
+    if status.get('halted') is True and halted:
+        add('HALTED', halted)
+    return list(events.values())
 
 
 def _entry_receipt(order, history, symbol):
