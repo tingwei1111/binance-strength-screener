@@ -1,5 +1,14 @@
 # 幣安現貨／永續合約標的母體
 
+2026-12-13 更新 **V2.14.0**。新增同一批進場的 1R、1.5R、2R、半倉移動停利對照及成本分組。
+V2.13 修正 Telegram 去重、同時進場排序、出場棒波動範圍與 Docker 建置。正式通知仍採用
+原 4H 到期、不展延及 1R。新研究工具僅讀取已保存的行情和觀察，不連接交易帳戶。
+
+- [版本差異、比較結果與重現步驟](docs/EXIT_COMPARISON_V214.md)
+- [TradingView 歷史進場逐筆結果](docs/tv32_exit_comparison.csv)
+- 本機 READY 研究可執行 `python scripts/compare_exits.py --directory data`。結果寫入
+  `output/matched_exit_comparison.json`，每種版本與設定分別比較。
+
 2026-10-26 策略更新為 **V2.12.0：不展延＋1R**。新計畫在原 4H 期限到期，
 READY 通知依成交估價與原停損顯示 1R，研究以原停損／1R／24h 先到者退出。
 保留 timing-v3 進場與即時風控；新 pending 風險預算最高 50 USDT。

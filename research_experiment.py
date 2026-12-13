@@ -24,6 +24,7 @@ RANKED_REPLAY_MODEL = 'forward-replay-4-ranked-1r'
 REPLAY_MODELS_BY_STRATEGY_VERSION = {
     '2.12.0': 'forward-replay-3-1r',
     '2.13.0': RANKED_REPLAY_MODEL,
+    '2.14.0': RANKED_REPLAY_MODEL,
 }
 CURRENT_REPLAY_MODEL = REPLAY_MODELS_BY_STRATEGY_VERSION[STRATEGY_VERSION]
 DIMENSIONS = ('family', 'strategy_version', 'config_hash', 'timing_version',
