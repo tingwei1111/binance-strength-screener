@@ -29,6 +29,8 @@ class ForwardStudyIntegration(unittest.TestCase):
             stack.enter_context(patch('top50_quality_shadow.refresh_quality_shadow', side_effect=ValueError()))
             validate = stack.enter_context(patch('top50_walk_forward.refresh_validation',
                                                  return_value={'status': 'collecting'}))
+            dynamic = stack.enter_context(patch('top50_dynamic_study.refresh_dynamic_study',
+                                                return_value={'status': 'research_only', 'forward_n': 0}))
             with self.assertLogs(level='ERROR'):
                 summary = studies.run_studies(self.root, origin='scheduled_15m')
         settle.assert_called_once_with(self.root, {'top50': top})
@@ -37,6 +39,9 @@ class ForwardStudyIntegration(unittest.TestCase):
         self.assertEqual(summary, saved)
         diagnostics.assert_called_once_with(self.root)
         validate.assert_called_once_with(self.root)
+        dynamic.assert_called_once_with(self.root, fetch_market=True)
+        self.assertEqual(saved['dynamic_exits']['status'], 'research_only')
+        self.assertIn('top50_dynamic_study.md', (self.root / 'top50_forward_studies.md').read_text())
         self.assertEqual(saved['quality_shadow']['status'], 'error')
         self.assertEqual(saved['walk_forward']['status'], 'collecting')
         self.assertEqual(saved['diagnostics']['execution_id'], 'verified')
@@ -58,7 +63,11 @@ class ForwardStudyIntegration(unittest.TestCase):
             stack.enter_context(patch('top50_weak_study.refresh_weak_study', return_value=valid))
             stack.enter_context(patch('top50_leverage_study.refresh_leverage_study', return_value={'status': 'busy'}))
             settle = stack.enter_context(patch('top50_paired_exits.refresh_paired_exits', return_value={'status':'busy'}))
-            result = studies.run_studies(self.root)
+            stack.enter_context(patch('top50_dynamic_study.refresh_dynamic_study', side_effect=ValueError()))
+            with self.assertLogs(level='ERROR'):
+                result = studies.run_studies(self.root)
+            self.assertEqual(result['dynamic_exits']['status'], 'error')
+            self.assertFalse(result['can_authorize_execution'])
         self.assertEqual(scan.call_count, 2)
         self.assertEqual(result['top50']['execution_id'], result['weak25']['execution_id'])
         settle.assert_called_once_with(self.root, {'top50': valid, 'weak25': valid})

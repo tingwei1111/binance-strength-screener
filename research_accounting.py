@@ -74,6 +74,45 @@ def _payment(events, entry_ms, end, timed, side, qty, symbol):
     return total
 
 
+def account_fill(decision, *, entry_ms, entry, funding, symbol, qty=Decimal(1), side=1,
+                 fee_rate=Decimal(str(FEE_RATE)), slippage=Decimal(str(EXIT_SLIPPAGE))):
+    """Apply the common V2.18 cash flows to a validated Decimal exit decision."""
+    if decision is None or decision.ambiguity:
+        return decision
+    price = decision.price
+    events = funding(decision.exit_ms) if callable(funding) else funding
+    paid = _payment(events, entry_ms, decision.exit_ms, decision.reason == "TIME_24H",
+                    side, qty, symbol)
+    if paid is None:
+        return Fill(decision.exit_ms, "AMBIGUOUS", ambiguity=UNKNOWN_FUNDING)
+    gross = qty * side * (price - entry)
+    fees = qty * (entry + price) * fee_rate
+    slip = qty * price * slippage
+    return Fill(decision.exit_ms, decision.reason, price, None, gross, fees, slip,
+                paid, gross-fees-slip-paid)
+
+
+def validated_bars(bars, first, through):
+    """Yield adjacent, fully closed five-minute candles in [first, through)."""
+    expected = first
+    for bar in bars:
+        if isinstance(bar, Mapping):
+            at, end = _timestamp(bar["open_time"]), _timestamp(bar["close_time"])+1
+            prices = (bar[k] for k in ("open", "high", "low", "close"))
+        else:
+            at, end = _timestamp(bar[0]), _timestamp(bar[6])+1
+            prices = bar[1:5]
+        if at < first or at >= through:
+            continue
+        o, h, l, c = map(number, prices)
+        if at != expected or end != at + BAR_MS or not 0 < l <= min(o, c) <= max(o, c) <= h:
+            raise ValueError("INCOMPLETE_OR_INVALID_5M_PATH")
+        expected = end
+        yield at, end, o, h, l, c
+    if expected != through:
+        raise ValueError("INCOMPLETE_OR_INVALID_5M_PATH")
+
+
 def settle_exit(*, entry_ms, entry_price, initial_stop, target_price, bars, funding,
                 quantity=1, side=1, through_ms=None, symbol=None,
                 fee_rate=FEE_RATE, slippage=EXIT_SLIPPAGE, reserve_partial=False):
@@ -92,22 +131,10 @@ def settle_exit(*, entry_ms, entry_price, initial_stop, target_price, bars, fund
         raise ValueError("INVALID_FIXED_EXIT_INPUT")
     horizon = horizon_ms(entry_ms)
     through = horizon if through_ms is None else min(horizon, _timestamp(through_ms)//BAR_MS*BAR_MS)
-    first = expected = entry_ms // BAR_MS * BAR_MS
+    first = entry_ms // BAR_MS * BAR_MS
     partial = False
     decision = None
-    for bar in bars:
-        if isinstance(bar, Mapping):
-            at, end = _timestamp(bar["open_time"]), _timestamp(bar["close_time"])+1
-            prices = (bar[k] for k in ("open", "high", "low", "close"))
-        else:
-            at, end = _timestamp(bar[0]), _timestamp(bar[6])+1
-            prices = bar[1:5]
-        if at < first or at >= through:
-            continue
-        o, h, l, c = map(number, prices)
-        if at != expected or end != at + BAR_MS or not 0 < l <= min(o, c) <= max(o, c) <= h:
-            raise ValueError("INCOMPLETE_OR_INVALID_5M_PATH")
-        expected = end
+    for at, end, o, h, l, c in validated_bars(bars, first, through):
         if decision is not None:
             continue
         stopped = l <= stop if side == 1 else h >= stop
@@ -125,21 +152,8 @@ def settle_exit(*, entry_ms, entry_price, initial_stop, target_price, bars, fund
             decision = Fill(end, "TARGET", target)
         else:
             decision = Fill(end, "TIME_24H", c)
-    if expected != through:
-        raise ValueError("INCOMPLETE_OR_INVALID_5M_PATH")
-    if decision is None or decision.ambiguity:
-        return decision
-    price = decision.price
-    events = funding(decision.exit_ms) if callable(funding) else funding
-    paid = _payment(events, entry_ms, decision.exit_ms, decision.reason == "TIME_24H",
-                    side, qty, symbol)
-    if paid is None:
-        return Fill(decision.exit_ms, "AMBIGUOUS", ambiguity=UNKNOWN_FUNDING)
-    gross = qty * side * (price - entry)
-    fees = qty * (entry + price) * fee_rate
-    slip = qty * price * slippage
-    return Fill(decision.exit_ms, decision.reason, price, None, gross, fees, slip,
-                paid, gross-fees-slip-paid)
+    return account_fill(decision, entry_ms=entry_ms, entry=entry, funding=funding,
+                        symbol=symbol, qty=qty, side=side, fee_rate=fee_rate, slippage=slippage)
 
 
 def evaluate_exit(*, entry_ms, entry_price, initial_stop, bars, funding, target_r=1,
@@ -157,9 +171,15 @@ def evaluate_exit(*, entry_ms, entry_price, initial_stop, bars, funding, target_
     if fill is None:
         raise ValueError("HORIZON_PENDING")
     reason = f"TARGET_{float(multiple):g}R" if fill.reason == "TARGET" else fill.reason
+    return fill_in_r(fill, risk, reason, target)
+
+
+def fill_in_r(fill, risk, reason, target=None):
+    """Report a single fill in original price-risk units, withholding uncertain outcomes."""
     amounts = dict(gross_r=fill.gross, fees_r=fill.fees, exit_slippage_r=fill.slip,
                    funding_r=fill.funding, net_r=fill.net)
-    return dict(accounting_version=ACCOUNTING_VERSION, target_price=float(target), exit_ms=fill.exit_ms,
+    return dict(accounting_version=ACCOUNTING_VERSION, target_price=None if target is None else float(target),
+                exit_ms=fill.exit_ms,
                 exit_price=None if fill.price is None else float(fill.price), exit_reason=reason,
                 ambiguous=bool(fill.ambiguity), ambiguity_reason=fill.ambiguity,
                 **{k: float(v/risk) if v is not None else None for k, v in amounts.items()})

@@ -59,6 +59,12 @@ def _run_stage(name, action, *args, **kwargs):
         return {'status': 'error', 'error_type': type(exc).__name__}
 
 
+def _dynamic_study(directory):
+    # Keep the optional shadow pipeline within the stage failure boundary.
+    from top50_dynamic_study import refresh_dynamic_study
+    return refresh_dynamic_study(directory, fetch_market=True)
+
+
 def _direction_summary(report):
     return {**{key: report[key] for key in ('status', 'error_type', 'observed_utc', 'execution_id', 'counts',
                                             'universe_count', 'eligible_count', 'selected_count', 'complete_symbols',
@@ -99,6 +105,7 @@ def run_studies(directory, *, origin='manual'):
             leverage = leverage_job.result()
         quality = _run_stage('quality-shadow', refresh_quality_shadow, directory)
         validation = _run_stage('walk-forward', refresh_validation, directory)
+        dynamic = _run_stage('dynamic-exits', _dynamic_study, directory)
         if (diagnostics.get('status') == 'complete' and top.get('execution_id')
                 and diagnostics['execution_id'] != top['execution_id']):
             diagnostics = {'status': 'publication_changed'}
@@ -106,7 +113,7 @@ def run_studies(directory, *, origin='manual'):
                        updated_utc=datetime.now(timezone.utc).isoformat(), can_authorize_execution=False,
                        top50=_direction_summary(top), weak25=_direction_summary(weak),
                        leverage=leverage, exits=exits, diagnostics=diagnostics,
-                       quality_shadow=quality, walk_forward=validation)
+                       quality_shadow=quality, walk_forward=validation, dynamic_exits=dynamic)
         atomic_write_json(directory / 'top50_forward_studies.json', summary)
         atomic_write_text(directory / 'top50_forward_studies.md', render_summary(summary))
         return summary
@@ -179,7 +186,8 @@ def render_summary(summary):
     else:
         lines.append(f"本輪配對研究狀態 {exits.get('status', 'unavailable')}。")
     for key, label, path in [('walk_forward', 'V2.18 滾動樣本外驗證', 'top50_walk_forward.md'),
-                             ('quality_shadow', 'V2.19 訊號品質影子研究', 'top50_quality_shadow.md')]:
+                             ('quality_shadow', 'V2.19 訊號品質影子研究', 'top50_quality_shadow.md'),
+                             ('dynamic_exits', 'V2.20 動態出場比較', 'top50_dynamic_study.md')]:
         if key in summary:
             state = summary[key].get('status', 'unavailable')
             lines += ['', f"[{label}]({path}) · {state}" if state != 'error' else f'{label}本輪更新失敗。']
